@@ -1,8 +1,6 @@
 package app.fuckchanger.ui
 
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -14,69 +12,74 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.unit.dp
 import app.fuckchanger.AppModel
-import app.fuckchanger.audio.P
+import app.fuckchanger.Mode
 import kotlinx.coroutines.delay
-import kotlin.math.PI
-import kotlin.math.log2
-import kotlin.math.pow
-import kotlin.math.roundToInt
-import kotlin.math.sin
 import kotlin.math.sqrt
 
-private const val BARS = 44
+private const val SPAN = 160
 
-private fun DrawScope.bar(x: Float, width: Float, height: Float, color: Color) {
-    val h = height.coerceAtLeast(width)
-    drawRoundRect(color, Offset(x, (size.height - h) / 2), Size(width, h), CornerRadius(width / 2))
+/** Loudness while listening, or the finished recording. Everything drawn here is real audio. */
+class WaveState {
+    val history = FloatArray(SPAN)
+    /** Part of the recording already played, 0..1. */
+    var played = 0f
+        internal set
+    /** Read in a draw pass to redraw when the numbers above change. */
+    var tick by mutableIntStateOf(0)
+        internal set
 }
 
-/** Scrolling loudness history while something is running. */
 @Composable
-fun Wave(m: AppModel, active: Boolean, accent: Color) {
-    val history = remember { FloatArray(BARS) }
-    var tick by remember { mutableIntStateOf(0) }
-    LaunchedEffect(active) {
-        if (!active) history.fill(0f)
-        tick++
-        while (active) {
-            history.copyInto(history, 0, 1)
-            // Square root: quiet speech should still move visibly.
-            history[BARS - 1] = sqrt(m.level.coerceIn(0f, 1f))
-            tick++
+fun rememberWave(m: AppModel): WaveState {
+    val s = remember { WaveState() }
+    val listening = m.recording || m.live || m.micOn
+    LaunchedEffect(listening, m.playing, m.mode) {
+        s.history.fill(0f)
+        s.played = 0f
+        s.tick++
+        while (listening || m.playing) {
+            if (listening) {
+                s.history.copyInto(s.history, 0, 1)
+                // Square root: quiet speech should still move visibly.
+                s.history[SPAN - 1] = sqrt(m.level.coerceIn(0f, 1f))
+            }
+            s.played = m.playedPart()
+            s.tick++
             delay(45)
         }
     }
-    Canvas(Modifier.fillMaxWidth().height(72.dp)) {
-        tick // Redraw whenever the history moves.
-        val step = size.width / BARS
-        for (i in 0 until BARS) {
-            val fade = if (active) 0.35f + 0.65f * i / BARS else 0.35f
-            bar(i * step + step * 0.2f, step * 0.6f, history[i] * size.height, accent.copy(alpha = fade))
-        }
-    }
+    return s
 }
 
-/** A small picture of a voice: more bars for a higher pitch, dots for a whisper, a fading row for echo. */
 @Composable
-fun Glyph(p: FloatArray, color: Color, modifier: Modifier) {
-    val hz = p[P.TARGET_HZ].takeIf { it > 0f } ?: p[P.ROBOT_HZ].takeIf { it > 0f } ?: (140f * 2f.pow(p[P.PITCH] / 12f))
-    val n = (3 + 3.2f * log2(hz / 70f)).roundToInt().coerceIn(4, 13)
+fun Wave(m: AppModel, s: WaveState, modifier: Modifier) {
+    val tones = LocalTones.current
+    val peaks = m.peaks.takeIf { m.mode == Mode.RECORD && !m.recording }
+    val listening = m.recording || m.live || m.micOn
     Canvas(modifier) {
-        val w = 4.dp.toPx()
-        val gap = ((size.width - n * w) / (n - 1)).coerceAtMost(12.dp.toPx())
-        for (i in 0 until n) {
-            val at = (i + 0.5f) / n
-            val swell = sin(PI.toFloat() * at)
-            val h = when {
-                p[P.WHISPER] > 0.5f -> 0f
-                p[P.ROBOT_HZ] > 0f -> 0.6f
-                p[P.ECHO_MIX] > 0f -> (1f - at).pow(0.8f)
-                else -> swell * (if (i % 2 == 0) 1f else 0.55f)
+        s.tick
+        val w = 5.dp.toPx()
+        val step = 8.dp.toPx()
+        val n = (size.width / step).toInt()
+        val left = (size.width - n * step + step - w) / 2
+        fun bar(i: Int, level: Float, color: Color) {
+            val h = (level * size.height).coerceAtLeast(4.dp.toPx())
+            drawRoundRect(color, Offset(left + i * step, (size.height - h) / 2), Size(w, h), CornerRadius(1.dp.toPx()))
+        }
+        when {
+            listening -> for (i in 0 until n) bar(i, s.history[(SPAN - n + i).coerceAtLeast(0)], tones.mark)
+            peaks != null -> for (i in 0 until n) {
+                val from = i * peaks.size / n
+                val to = ((i + 1) * peaks.size / n).coerceIn(from + 1, peaks.size)
+                var top = 0f
+                for (k in from until to) top = maxOf(top, peaks[k])
+                val ahead = m.playing && i >= s.played * n
+                bar(i, top, if (ahead) tones.line else tones.mark)
             }
-            bar(i * (w + gap), w, h * size.height, color)
+            // A flat line: nothing has been said yet.
+            else -> drawRect(tones.line, Offset(0f, (size.height - w) / 2), Size(size.width, w))
         }
     }
 }

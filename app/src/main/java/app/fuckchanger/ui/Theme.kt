@@ -1,49 +1,115 @@
 package app.fuckchanger.ui
 
+import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
+import androidx.compose.material3.lightColorScheme
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.addPathNodes
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.Font
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import app.fuckchanger.CUSTOM
+import androidx.compose.ui.unit.sp
+import app.fuckchanger.R
 
-val Ink = Color(0xFF140F1C)
-val Panel = Color(0xFF221A2E)
-val Raised = Color(0xFF2E243C)
-val Line = Color(0xFF43364F)
-val Paper = Color(0xFFF6EFF9)
-val Muted = Color(0xFFB9ABC6)
-val Good = Color(0xFF7FE3C4)
-val Bad = Color(0xFFFF8A7A)
+private val Yellow = Color(0xFFFFDE1A)
+private val Ink = Color(0xFF14120C)
 
-/** Every group of voices has its own colour; the whole screen follows the chosen voice. */
-fun accentOf(group: String?) = when (group) {
-    "Cewek" -> Color(0xFFFF7BA5)
-    "Cowok" -> Color(0xFF78ACFF)
-    "Karakter" -> Color(0xFFFFC15E)
-    "Suasana" -> Color(0xFF6FE0C2)
-    CUSTOM -> Color(0xFFC79BFF)
-    else -> Paper
-}
-
-fun colors(accent: Color) = darkColorScheme(
-    primary = accent, onPrimary = Ink,
-    secondary = Good, onSecondary = Ink,
-    background = Ink, onBackground = Paper,
-    surface = Ink, onSurface = Paper,
-    surfaceContainerLow = Panel, surfaceContainerHigh = Panel,
-    surfaceVariant = Raised, onSurfaceVariant = Muted,
-    outline = Line, outlineVariant = Line,
-    error = Bad,
+/**
+ * Yellow and black, like a gig poster, to go with the name. One colour does the
+ * talking; red only ever means "the mic is open" or "something is wrong".
+ */
+class Tones(
+    val ground: Color,
+    val text: Color,
+    val muted: Color,
+    /** The chosen voice, the wave and the main button. */
+    val mark: Color,
+    val onMark: Color,
+    val panel: Color,
+    val line: Color,
+    val alert: Color,
+    val onAlert: Color,
 )
+
+private val Night = Tones(
+    ground = Ink, text = Color(0xFFFBF6E3), muted = Color(0xFFBDB69F),
+    mark = Yellow, onMark = Ink,
+    panel = Color(0xFF26231A), line = Color(0xFF7D765F),
+    alert = Color(0xFFFF6B5C), onAlert = Ink,
+)
+
+private val Day = Tones(
+    ground = Yellow, text = Ink, muted = Color(0xFF4A4210),
+    mark = Ink, onMark = Yellow,
+    panel = Color(0xFFFFF2AE), line = Color(0xFF85771C),
+    alert = Color(0xFFA3001B), onAlert = Color(0xFFFFF2AE),
+)
+
+val LocalTones = staticCompositionLocalOf { Night }
+
+/** Bricolage Grotesque: uneven, hand-cut shapes that hold up at poster size. */
+private val Bricolage = FontFamily(
+    Font(R.font.bricolage_regular, FontWeight.Normal),
+    Font(R.font.bricolage_semibold, FontWeight.SemiBold),
+    Font(R.font.bricolage_extrabold, FontWeight.ExtraBold),
+)
+
+private fun type(size: Int, line: Int, weight: FontWeight, spacing: Double = 0.0) = TextStyle(
+    fontFamily = Bricolage, fontSize = size.sp, lineHeight = line.sp, fontWeight = weight, letterSpacing = spacing.sp,
+)
+
+private val Type = Typography(
+    displayLarge = type(76, 76, FontWeight.ExtraBold, -2.5),
+    headlineLarge = type(31, 36, FontWeight.ExtraBold, -0.8),
+    headlineSmall = type(24, 28, FontWeight.ExtraBold, -0.4),
+    titleLarge = type(24, 28, FontWeight.ExtraBold, -0.4),
+    titleMedium = type(18, 24, FontWeight.ExtraBold),
+    bodyLarge = type(17, 24, FontWeight.Normal),
+    bodyMedium = type(16, 22, FontWeight.Normal),
+    bodySmall = type(14, 19, FontWeight.Normal),
+    labelLarge = type(16, 20, FontWeight.SemiBold),
+    labelMedium = type(14, 18, FontWeight.SemiBold),
+    labelSmall = type(13, 16, FontWeight.SemiBold),
+)
+
+@Composable
+fun AppTheme(content: @Composable () -> Unit) {
+    val dark = isSystemInDarkTheme()
+    val t = if (dark) Night else Day
+    val base = if (dark) darkColorScheme() else lightColorScheme()
+    val scheme = base.copy(
+        primary = t.mark, onPrimary = t.onMark,
+        primaryContainer = t.mark, onPrimaryContainer = t.onMark,
+        secondaryContainer = t.line, onSecondaryContainer = t.text,
+        background = t.ground, onBackground = t.text,
+        surface = t.ground, onSurface = t.text,
+        surfaceVariant = t.panel, onSurfaceVariant = t.muted,
+        surfaceContainerLowest = t.panel, surfaceContainerLow = t.panel, surfaceContainer = t.panel,
+        surfaceContainerHigh = t.panel, surfaceContainerHighest = t.panel,
+        inverseSurface = t.text, inverseOnSurface = t.ground, inversePrimary = t.ground,
+        outline = t.line, outlineVariant = t.line,
+        error = t.alert, onError = t.onAlert,
+    )
+    CompositionLocalProvider(LocalTones provides t) {
+        MaterialTheme(colorScheme = scheme, typography = Type, content = content)
+    }
+}
 
 private fun icon(name: String, path: String): ImageVector =
     ImageVector.Builder(name, 24.dp, 24.dp, 24f, 24f)
         .addPath(addPathNodes(path), fill = SolidColor(Color.Black))
         .build()
 
-/** 24 dp glyphs, kept here to avoid pulling in the whole icon library. */
+/** Solid glyphs from Material Symbols, kept here to avoid pulling in the whole library. */
 object Icons {
     val Mic = icon("mic", "M12,14c1.66,0 3,-1.34 3,-3V5c0,-1.66 -1.34,-3 -3,-3S9,3.34 9,5v6c0,1.66 1.34,3 3,3zM17.3,11c0,3 -2.54,5.1 -5.3,5.1S6.7,14 6.7,11H5c0,3.41 2.72,6.23 6,6.72V21h2v-3.28c3.28,-0.48 6,-3.3 6,-6.72h-1.7z")
     val Headset = icon("headset", "M12,3c-4.97,0 -9,4.03 -9,9v6c0,1.66 1.34,3 3,3h3v-8H5v-1c0,-3.87 3.13,-7 7,-7s7,3.13 7,7v1h-4v8h3c1.66,0 3,-1.34 3,-3v-6c0,-4.97 -4.03,-9 -9,-9z")

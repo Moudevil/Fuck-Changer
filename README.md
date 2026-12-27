@@ -65,6 +65,21 @@ Efek lain ada di `fx.rs`, dan daftar suara ada di `params.rs`.
 yang punya izin `MODIFY_AUDIO_ROUTING`. `MicInjector` memasang audio policy yang
 mengalihkan semua perekaman, kecuali milik `shell`, ke jalur yang kita isi.
 
+**Tampilan.** Hitam dan kuning seperti poster konser, mengikuti nama aplikasinya,
+dengan mode terang yang ikut setelan HP. Alasan tiap pilihan:
+
+- *Lensa rekam* membengkokkan gelombang suara di bawahnya, karena itulah yang
+  dilakukan aplikasi ini. Gelombangnya digambar dari rekaman yang sebenarnya.
+- *Kaca* hanya ada di lensa itu dan di bar navigasi, supaya tetap berarti.
+- *Merah* hanya berarti mic sedang terbuka atau ada masalah.
+- *Daftar suara* berupa kata besar, supaya semua suara terlihat dan cukup sekali ketuk.
+- *Bricolage Grotesque* dipilih karena bentuknya kasar dan tetap terbaca saat besar.
+
+Aturannya mengikuti [anti-slop](https://github.com/miqdadbadjuber/anti-slop), dan
+optik kacanya mengikuti [Liquid Glass](https://github.com/zakisheriff/Liquid-Glass).
+Liquid Glass dibuat untuk web, jadi `ui/Glass.kt` menulisnya ulang sebagai shader
+Android. Lisensi pihak ketiga ada di folder `licenses/`.
+
 ## Build
 
 Perlu Rust, JDK 17+, serta Android SDK 36 dan NDK 28.2.13676358.

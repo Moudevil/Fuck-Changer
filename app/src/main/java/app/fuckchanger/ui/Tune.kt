@@ -7,7 +7,6 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import app.fuckchanger.AppModel
 import app.fuckchanger.Mode
@@ -29,7 +28,7 @@ private val Sections = listOf(
     "Suara" to listOf(
         Knob("Nada tujuan", 0f..350f, { if (it < 60f) "ikut nada asli" else "${it.roundToInt()} Hz" }, P.TARGET_HZ),
         Knob("Geser nada", -12f..12f, steps, P.PITCH),
-        Knob("Warna suara (besar–kecil)", -8f..8f, steps, P.FORMANT),
+        Knob("Warna suara (besar ke kecil)", -8f..8f, steps, P.FORMANT),
         Knob("Intonasi", 0f..2f, percent, P.RANGE),
         Knob("Napas", 0f..1f, percent, P.BREATH),
     ),
@@ -54,26 +53,24 @@ private val Sections = listOf(
 @Composable
 fun TuneSheet(m: AppModel, close: () -> Unit) {
     var naming by remember { mutableStateOf(false) }
-    ModalBottomSheet(close, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
+    ModalBottomSheet(close, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), shape = Block) {
         Column(Modifier.padding(horizontal = 20.dp)) {
             Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween, Alignment.CenterVertically) {
-                Text("Racik suara", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Black)
-                Row {
-                    TextButton({ m.voice?.let(m::choose) }, enabled = m.tweaked) { Text("Ulang") }
-                    Button({ naming = true }) { Text("Simpan", fontWeight = FontWeight.Bold) }
-                }
+                Text("Racik ${m.voice?.name ?: "suara"}", Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
+                TextButton({ m.voice?.let(m::choose) }, enabled = m.tweaked) { Text("Ulangi dari awal") }
             }
-            Column(Modifier.verticalScroll(rememberScrollState()).padding(bottom = 24.dp)) {
+            Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()).padding(bottom = 16.dp)) {
                 Sections.forEach { (title, knobs) ->
                     Text(
                         title,
                         Modifier.padding(top = 18.dp, bottom = 6.dp),
-                        color = MaterialTheme.colorScheme.primary,
-                        fontWeight = FontWeight.Bold,
+                        style = MaterialTheme.typography.titleMedium,
                     )
                     knobs.forEach { Dial(m, it) }
                 }
             }
+            SolidButton("Simpan sebagai suara baru") { naming = true }
+            Spacer(Modifier.height(16.dp))
         }
     }
     if (naming) NameDialog({ naming = false }) {
@@ -88,7 +85,7 @@ private fun Dial(m: AppModel, k: Knob) {
     val v = m.params[k.index[0]]
     Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween) {
         Text(k.name)
-        Text(k.show(v), color = Muted)
+        Text(k.show(v), color = LocalTones.current.muted)
     }
     Slider(
         value = v.coerceIn(k.range),
@@ -107,5 +104,6 @@ private fun NameDialog(cancel: () -> Unit, done: (String) -> Unit) {
         text = { OutlinedTextField(name, { name = it.take(18) }, label = { Text("Nama") }, singleLine = true) },
         confirmButton = { TextButton({ done(name) }, enabled = name.isNotBlank()) { Text("Simpan") } },
         dismissButton = { TextButton(cancel) { Text("Batal") } },
+        shape = Block,
     )
 }

@@ -30,6 +30,7 @@ import app.fuckchanger.mic.VirtualMicClient
 import app.fuckchanger.mic.VirtualMicClient.Access
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -39,6 +40,8 @@ import java.nio.ByteOrder
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import kotlin.math.abs
+import kotlin.math.pow
 
 enum class Mode(val title: String) { RECORD("Rekam"), LIVE("Live"), MIC("Mic virtual") }
 
@@ -78,14 +81,21 @@ class AppModel(app: Application) : AndroidViewModel(app) {
 
     var take by mutableStateOf<ShortArray?>(null)
         private set
+    /** Outline of [take] for the screen, each value 0..1. */
+    var peaks by mutableStateOf<FloatArray?>(null)
+        private set
     var recording by mutableStateOf(false)
         private set
     var playing by mutableStateOf(false)
+        private set
+    /** The chosen voice is being applied to the recording. */
+    var preparing by mutableStateOf(false)
         private set
     var busy by mutableStateOf(false)
         private set
     private var recorder: Recorder? = null
     private var player: Player? = null
+    private var rendering: Job? = null
 
     var live by mutableStateOf(false)
         private set
@@ -106,7 +116,7 @@ class AppModel(app: Application) : AndroidViewModel(app) {
     init {
         viewModelScope.launch {
             val pcm = withContext(Dispatchers.IO) { loadTake() }
-            if (take == null) take = pcm
+            if (take == null && pcm != null) keep(pcm)
         }
     }
 
@@ -194,13 +204,16 @@ class AppModel(app: Application) : AndroidViewModel(app) {
         val pcm = withContext(Dispatchers.Default) { readAudio(app, uri, Recorder.MAX_SECONDS) }
         recorder?.stop()
         switchTo(Mode.RECORD)
-        take = pcm
+        keep(pcm)
         withContext(Dispatchers.IO) { saveTake(pcm) }
         play()
     }
 
     private fun working(failure: String, block: suspend () -> Unit) {
-        if (busy) return
+        if (busy) {
+            message = "Masih memproses yang sebelumnya. Coba lagi sebentar."
+            return
+        }
         busy = true
         viewModelScope.launch {
             try {
@@ -255,7 +268,7 @@ class AppModel(app: Application) : AndroidViewModel(app) {
                     if (pcm == null) {
                         message = "Tidak ada suara yang terekam. Mic mungkin sedang dipakai aplikasi lain."
                     } else {
-                        take = pcm
+                        keep(pcm)
                         viewModelScope.launch(Dispatchers.IO) { saveTake(pcm) }
                         viewModelScope.launch(Dispatchers.Default) { learnMyVoice(pcm) }
                         play()
@@ -264,6 +277,30 @@ class AppModel(app: Application) : AndroidViewModel(app) {
             },
         ).also { it.start() }
     }
+
+    private fun keep(pcm: ShortArray) {
+        take = pcm
+        viewModelScope.launch {
+            val p = withContext(Dispatchers.Default) { outline(pcm) }
+            if (take === pcm) peaks = p
+        }
+    }
+
+    private fun outline(pcm: ShortArray): FloatArray {
+        val n = minOf(200, pcm.size)
+        val top = FloatArray(n) { i ->
+            var m = 0
+            for (k in (i.toLong() * pcm.size / n).toInt() until ((i + 1L) * pcm.size / n).toInt()) {
+                m = maxOf(m, abs(pcm[k].toInt()))
+            }
+            m.toFloat()
+        }
+        // The floor keeps a nearly silent take looking silent.
+        val loudest = top.max().coerceAtLeast(3000f)
+        return FloatArray(n) { (top[it] / loudest).pow(0.8f) }
+    }
+
+    fun playedPart(): Float = player?.part ?: 0f
 
     private fun learnMyVoice(pcm: ShortArray) {
         val print = Engine.voicePrint(Engine.RATE, pcm) ?: return
@@ -278,9 +315,12 @@ class AppModel(app: Application) : AndroidViewModel(app) {
         player?.stop()
         player = null
         playing = false
-        viewModelScope.launch {
-            val out = withContext(Dispatchers.Default) { Engine.render(Engine.RATE, e, pcm) } ?: return@launch
-            if (recording || mode != Mode.RECORD || p !== params) return@launch
+        preparing = true
+        rendering?.cancel()
+        rendering = viewModelScope.launch {
+            val out = withContext(Dispatchers.Default) { Engine.render(Engine.RATE, e, pcm) }
+            preparing = false
+            if (out == null || recording || mode != Mode.RECORD || p !== params) return@launch
             lateinit var me: Player
             me = Player(out) {
                 ui {

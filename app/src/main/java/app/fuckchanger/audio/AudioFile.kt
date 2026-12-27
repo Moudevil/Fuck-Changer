@@ -17,7 +17,9 @@ fun readAudio(context: Context, uri: Uri, maxSeconds: Int): ShortArray {
     val ex = MediaExtractor()
     var codec: MediaCodec? = null
     try {
-        ex.setDataSource(context, uri, null)
+        val file = context.contentResolver.openAssetFileDescriptor(uri, "r")
+            ?: throw IOException("file tidak bisa dibuka")
+        file.use { ex.setDataSource(it) }
         val track = (0 until ex.trackCount).firstOrNull {
             ex.getTrackFormat(it).getString(MediaFormat.KEY_MIME)?.startsWith("audio/") == true
         } ?: throw IOException("tidak ada suara di file ini")
@@ -33,17 +35,17 @@ fun readAudio(context: Context, uri: Uri, maxSeconds: Int): ShortArray {
         var fed = false
         val info = MediaCodec.BufferInfo()
         while (true) {
-            if (!fed) {
-                val i = codec.dequeueInputBuffer(10_000)
-                if (i >= 0) {
-                    val n = ex.readSampleData(codec.getInputBuffer(i)!!, 0)
-                    fed = n < 0
-                    if (fed) codec.queueInputBuffer(i, 0, 0, 0, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
-                    else codec.queueInputBuffer(i, 0, n, ex.sampleTime, 0)
-                    ex.advance()
-                }
+            // Hand over everything the decoder has room for, then wait for its output.
+            while (!fed) {
+                val i = codec.dequeueInputBuffer(0)
+                if (i < 0) break
+                val n = ex.readSampleData(codec.getInputBuffer(i)!!, 0)
+                fed = n < 0
+                if (fed) codec.queueInputBuffer(i, 0, 0, 0, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
+                else codec.queueInputBuffer(i, 0, n, ex.sampleTime, 0)
+                ex.advance()
             }
-            val o = codec.dequeueOutputBuffer(info, 10_000)
+            val o = codec.dequeueOutputBuffer(info, 5_000)
             if (o == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) format = codec.outputFormat
             if (o < 0) continue
             val channels = format.getInteger(MediaFormat.KEY_CHANNEL_COUNT)

@@ -9,6 +9,10 @@ import kotlin.concurrent.thread
 class Player(private val pcm: ShortArray, private val onEnd: () -> Unit) {
     @Volatile private var running = true
 
+    /** How much has been heard, 0..1. */
+    @Volatile var part = 0f
+        private set
+
     fun stop() {
         running = false
     }
@@ -31,11 +35,13 @@ class Player(private val pcm: ShortArray, private val onEnd: () -> Unit) {
                 val n = track.write(pcm, at, minOf(1920, pcm.size - at))
                 if (n <= 0) break
                 at += n
+                part = track.playbackHeadPosition / pcm.size.toFloat()
             }
             if (running) {
                 track.stop() // Lets the buffered part finish.
                 while (running && track.playbackHeadPosition < at) {
                     val before = track.playbackHeadPosition
+                    part = before / pcm.size.toFloat()
                     Thread.sleep(40)
                     if (track.playbackHeadPosition == before) break
                 }

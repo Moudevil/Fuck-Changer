@@ -3,6 +3,7 @@ package app.fuckchanger
 import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Color
 import android.net.Uri
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -35,8 +36,9 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        val clear = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
+        val clear = SystemBarStyle.auto(Color.TRANSPARENT, Color.TRANSPARENT)
         enableEdgeToEdge(clear, clear)
+        window.isNavigationBarContrastEnforced = false
         setContent { App(model, ::withMic, ::startActivity) }
         if (savedInstanceState == null) receive(intent)
     }
