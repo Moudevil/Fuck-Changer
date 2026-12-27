@@ -1,0 +1,9 @@
+/target
+/app/build
+/build
+/.gradle
+/.kotlin
+/local.properties
+/app/src/main/jniLibs
+*.apk
+*.wav

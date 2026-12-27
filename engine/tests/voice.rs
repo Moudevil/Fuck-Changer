@@ -1,0 +1,203 @@
+use engine::{pitch::PitchDetector, render, Engine, Params, PRESETS};
+use std::f32::consts::TAU;
+
+const SR: u32 = 48000;
+const VOWEL: [(f32, f32); 3] = [(700.0, 90.0), (1220.0, 110.0), (2600.0, 160.0)];
+
+/// Pulse train through formant resonators: a synthetic "ah".
+fn vowel(hz: f32, secs: f32) -> Vec<f32> {
+    let sr = SR as f32;
+    let n = (sr * secs) as usize;
+    let mut x = vec![0.0f32; n];
+    let mut ph = 0.0f32;
+    for v in x.iter_mut() {
+        ph += hz / sr;
+        if ph >= 1.0 {
+            ph -= 1.0;
+            *v = 1.0;
+        }
+    }
+    let mut out = vec![0.0f32; n];
+    for (f, bw) in VOWEL {
+        let r = (-std::f32::consts::PI * bw / sr).exp();
+        let a1 = 2.0 * r * (TAU * f / sr).cos();
+        let (mut y1, mut y2) = (0.0f32, 0.0f32);
+        for i in 0..n {
+            let y = x[i] + a1 * y1 - r * r * y2;
+            y2 = y1;
+            y1 = y;
+            out[i] += y;
+        }
+    }
+    let peak = out.iter().fold(0.0f32, |m, v| m.max(v.abs()));
+    out.iter().map(|v| v / peak * 0.5).collect()
+}
+
+fn rms(x: &[f32]) -> f32 {
+    (x.iter().map(|v| v * v).sum::<f32>() / x.len() as f32).sqrt()
+}
+
+fn middle(x: &[f32]) -> &[f32] {
+    &x[x.len() / 4..x.len() * 3 / 4]
+}
+
+fn pitch_of(x: &[f32]) -> Option<f32> {
+    let mut d = PitchDetector::new(SR as f32);
+    let mut found = vec![];
+    for &v in x {
+        d.push(v);
+        found.extend(d.hz());
+    }
+    found.sort_by(f32::total_cmp);
+    (found.len() > x.len() / 2).then(|| found[found.len() / 2])
+}
+
+fn power_at(x: &[f32], hz: f32) -> f32 {
+    let (mut re, mut im) = (0.0f64, 0.0f64);
+    for (i, &v) in x.iter().enumerate() {
+        let w = 0.5 - 0.5 * (std::f64::consts::TAU * i as f64 / x.len() as f64).cos();
+        let a = std::f64::consts::TAU * (hz as f64 * i as f64 / SR as f64).fract();
+        re += v as f64 * w * a.cos();
+        im += v as f64 * w * a.sin();
+    }
+    (re * re + im * im) as f32
+}
+
+/// Centre of the first formant, measured from the strength of the harmonics.
+fn first_formant(x: &[f32], f0: f32) -> f32 {
+    let x = &middle(x)[..SR as usize / 4];
+    let (mut num, mut den) = (0.0, 0.0);
+    let mut h = 1.0;
+    while f0 * h < 1000.0 {
+        if f0 * h > 350.0 {
+            let p = (-3..=3).map(|k| power_at(x, f0 * h + k as f32 * 2.0)).fold(0.0, f32::max);
+            num += p * f0 * h;
+            den += p;
+        }
+        h += 1.0;
+    }
+    num / den
+}
+
+#[test]
+fn detects_pitch_across_the_voice_range() {
+    for hz in [80.0, 110.0, 150.0, 220.0, 320.0, 450.0] {
+        let got = pitch_of(&vowel(hz, 0.6)).expect("voiced");
+        assert!((got / hz - 1.0).abs() < 0.02, "{hz} Hz detected as {got}");
+    }
+}
+
+#[test]
+fn pitch_moves_by_the_requested_amount() {
+    for hz in [100.0, 130.0, 200.0] {
+        for st in [-7.0f32, -3.0, 4.0, 7.0, 12.0] {
+            let want = hz * 2f32.powf(st / 12.0);
+            if !(78.0..480.0).contains(&want) {
+                continue;
+            }
+            let y = render(SR, Params { pitch: st, ..Params::NEUTRAL }, &vowel(hz, 1.0));
+            let got = pitch_of(middle(&y)).expect("output is voiced");
+            assert!((got / want - 1.0).abs() < 0.03, "{hz} {st:+} st: want {want}, got {got}");
+        }
+    }
+}
+
+#[test]
+fn pitch_and_formant_are_independent() {
+    let x = vowel(110.0, 1.0);
+    let before = first_formant(&x, 110.0);
+
+    let up = render(SR, Params { pitch: 6.0, ..Params::NEUTRAL }, &x);
+    let moved = first_formant(&up, 110.0 * 2f32.powf(0.5)) / before;
+    assert!((moved - 1.0).abs() < 0.12, "pitch shift moved the formant by {moved}");
+
+    let small = render(SR, Params { formant: 4.0, ..Params::NEUTRAL }, &x);
+    assert!((pitch_of(middle(&small)).unwrap() / 110.0 - 1.0).abs() < 0.03);
+    let moved = first_formant(&small, 110.0) / before;
+    assert!((1.12..1.40).contains(&moved), "+4 st should be 1.26x, got {moved}");
+}
+
+#[test]
+fn robot_is_monotone_and_whisper_is_unpitched() {
+    for hz in [120.0, 210.0] {
+        let x = vowel(hz, 1.0);
+        let robot = render(SR, Params { robot_hz: 100.0, ..Params::NEUTRAL }, &x);
+        let got = pitch_of(middle(&robot)).unwrap();
+        assert!((got / 100.0 - 1.0).abs() < 0.03, "robot at {got}");
+        let whisper = render(SR, Params { whisper: 1.0, ..Params::NEUTRAL }, &x);
+        assert_eq!(pitch_of(middle(&whisper)), None);
+    }
+}
+
+#[test]
+fn every_preset_keeps_a_sane_level() {
+    for hz in [110.0, 220.0] {
+        let x = vowel(hz, 1.0);
+        for p in PRESETS {
+            let y = render(SR, p.params, &x);
+            assert!(y.iter().all(|v| v.is_finite() && v.abs() <= 1.0), "{}", p.id);
+            let db = 20.0 * (rms(&middle(&y)[..SR as usize / 3]) / rms(middle(&x))).log10();
+            println!("{:<10} {hz} Hz  {db:+.1} dB", p.id);
+            assert!((-9.0..7.0).contains(&db), "{} at {hz} Hz: {db:+.1} dB", p.id);
+        }
+    }
+}
+
+#[test]
+fn silence_stays_silent() {
+    for p in PRESETS {
+        let y = render(SR, p.params, &vec![0.0; SR as usize / 2]);
+        assert!(y.iter().all(|v| v.abs() < 1e-4), "{}", p.id);
+    }
+}
+
+/// The latency removed by `render` must match the real one, for both the dry
+/// and the re-pitched path, or presets would drift against each other.
+#[test]
+fn render_keeps_timing() {
+    let mut click = vec![0.0f32; 20000];
+    click[9000] = 0.5;
+    let y = render(SR, Params::NEUTRAL, &click);
+    assert_eq!(y.len(), click.len());
+    let at = (0..y.len()).max_by(|&a, &b| y[a].abs().total_cmp(&y[b].abs())).unwrap();
+    assert_eq!(at, 9000);
+    assert!((y[at] - 0.5).abs() < 0.02, "{}", y[at]);
+
+    let onset = SR as usize / 2;
+    let mut x = vec![0.0f32; onset];
+    x.extend(vowel(130.0, 0.6));
+    for pitch in [-7.0, 0.0, 7.0] {
+        let y = render(SR, Params { pitch, formant: 1.0, ..Params::NEUTRAL }, &x);
+        let start = y.iter().position(|v| v.abs() > 0.05).unwrap() as f32;
+        let ms = (start - onset as f32) * 1000.0 / SR as f32;
+        assert!(ms.abs() < 15.0, "{pitch:+} st starts {ms:+.1} ms off");
+    }
+}
+
+#[test]
+fn block_size_does_not_change_the_result() {
+    let x = vowel(150.0, 0.4);
+    let p = PRESETS.iter().find(|p| p.id == "alien").unwrap().params;
+    let (mut a, mut b) = (x.clone(), x);
+    Engine::new(SR, p).process(&mut a);
+    let mut e = Engine::new(SR, p);
+    b.chunks_mut(137).for_each(|c| e.process(c));
+    assert_eq!(a, b);
+}
+
+#[test]
+fn latency_is_usable_live() {
+    for sr in [16000, 44100, 48000] {
+        let ms = Engine::new(sr, Params::NEUTRAL).latency() as f32 * 1000.0 / sr as f32;
+        assert!(ms < 40.0, "{ms} ms at {sr}");
+    }
+}
+
+#[test]
+fn bad_parameters_are_contained() {
+    let p = Params::from_slice(&[f32::NAN, 99.0, 5.0, -3.0, f32::INFINITY]);
+    assert_eq!((p.pitch, p.formant, p.robot_hz, p.whisper, p.ring_hz), (0.0, 8.0, 0.0, 0.0, 0.0));
+    for p in PRESETS {
+        assert_eq!(Params::from_slice(&p.params.to_array()), p.params, "{}", p.id);
+    }
+}
