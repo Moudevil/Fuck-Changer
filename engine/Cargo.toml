@@ -4,5 +4,6 @@ version = "0.2.0"
 edition = "2021"
 
 [dependencies]
+rustfft = "6.4"
 # RNNoise in pure Rust; default features only add its command line tool.
 nnnoiseless = { version = "0.5.2", default-features = false }

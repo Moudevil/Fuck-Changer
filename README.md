@@ -8,21 +8,25 @@ tanpa root dan tanpa izin internet.
 
 | Mode | Fungsi | Syarat |
 |---|---|---|
-| **Rekam** | Rekam atau impor audio, coba semua suara, lalu simpan atau bagikan sebagai `.m4a` | – |
+| **Rekam** | Rekam atau impor audio, coba semua suara, lalu simpan atau bagikan sebagai `.m4a` | Tidak ada |
 | **Live** | Dengar suaramu yang sudah diubah | Headset, sebaiknya kabel |
 | **Mic virtual** | Discord, WhatsApp, Telegram, live streaming, dan game menerima suara yang sudah diubah | [Shizuku](https://shizuku.rikka.app/) |
 
 ### Suara
 
+- **AI** (Rani, Sari, Bram, Dika) mengganti suara rekaman dengan suara orang lain.
+  Semua dihitung di HP, tanpa internet. Hanya untuk **Rekam**, karena terlalu berat
+  untuk dipakai langsung. Di Live dan Mic virtual, suara ini memakai versi ringan.
+- **Tiru suara orang** membuat suara AI baru dari rekaman seseorang, 5 detik atau
+  lebih. Warna suaranya ditiru, sedangkan logat dan gaya bicaramu tetap. Pakai
+  suaramu sendiri atau orang yang sudah mengizinkan.
 - **Cewek** dan **Cowok** punya nada tujuan. Mesin mengukur nada bicaramu, lalu
   menggesernya sejauh yang perlu, jadi hasilnya sama untuk suara berat maupun tinggi.
-- **Racik** membuka semua pengaturan. Hasilnya bisa disimpan di tab **Punyaku**.
-- **Tiru dari contoh suara** mendekatkan nada, intonasi, dan warna suaramu ke
-  sebuah rekaman. Ini bukan kloning AI: logat dan ciri khas orangnya tidak ikut.
-  Rekam suaramu sendiri dulu, dan pakai contoh milik sendiri atau yang diizinkan.
+- **Racik** membuka semua pengaturan. Hasilnya bisa disimpan di baris **Punyaku**.
 - **Impor** menerima file audio atau video. Voice note dari aplikasi lain bisa
   dikirim lewat Bagikan, lalu pilih *Ubah suara*.
-- **Peredam bising** membersihkan suara kipas dan ruangan, dengan tambahan jeda 20 ms.
+- **Peredam bising**, di dalam Racik, membersihkan suara kipas dan ruangan, dengan
+  tambahan jeda 20 ms.
 
 ### Menyiapkan mic virtual
 
@@ -36,6 +40,8 @@ diubah. Mic virtual tetap menyala walau aplikasi ini ditutup, sampai dimatikan.
 
 ### Batasan
 
+- Kecepatan AI di Note 30 belum diukur. Perkiraannya 1,5 sampai 2 detik kerja untuk
+  tiap detik rekaman. Aplikasi menampilkan sisa waktunya.
 - Untuk live streaming dan voice note, mic virtual memakai jalur mic kedua, karena
   Android hanya memberi mic ke satu perekam biasa. Jalur ini sudah jalan di
   emulator Android 14, tapi belum dicoba di Note 30. Kalau aplikasi menulis bahwa
@@ -61,6 +67,14 @@ menentukan formant (warna suara), jadi keduanya bisa diatur terpisah.
 suara, dan `denoise.rs` memakai RNNoise lewat crate `nnnoiseless` (BSD-3-Clause).
 Efek lain ada di `fx.rs`, dan daftar suara ada di `params.rs`.
 
+**Suara AI.** `ai/Cloner.kt` menjalankan pengubah warna suara
+[OpenVoice V2](https://huggingface.co/myshell-ai/OpenVoiceV2) (MIT) lewat ONNX
+Runtime (MIT). Mesin Rust lebih dulu menggeser nada ke nada orangnya, lalu AI
+mengganti warna suaranya. Rekaman panjang dikerjakan sepotong-sepotong, dan setiap
+potongan ikut melihat sekitarnya supaya sambungannya tidak terdengar. Tanda suara
+bawaan di `ai_voices.json` dihitung dari pembicara slt, clb, rms, dan bdl di
+[CMU Arctic](http://www.festvox.org/cmu_arctic/).
+
 **Mic virtual.** Shizuku menjalankan `VirtualMicService` sebagai user `shell`,
 yang punya izin `MODIFY_AUDIO_ROUTING`. `MicInjector` memasang audio policy yang
 mengalihkan semua perekaman, kecuali milik `shell`, ke jalur yang kita isi.
@@ -68,11 +82,15 @@ mengalihkan semua perekaman, kecuali milik `shell`, ke jalur yang kita isi.
 **Tampilan.** Hitam dan kuning seperti poster konser, mengikuti nama aplikasinya,
 dengan mode terang yang ikut setelan HP. Alasan tiap pilihan:
 
+- *Layar dibagi dua.* Atas untuk memilih suara, bawah untuk memakainya. Bagian
+  bawah diam di tempat, jadi tombol rekam selalu ada di bawah jempol.
+- *Warna bagian bawah dibalik*, supaya batas keduanya jelas tanpa kotak atau bayangan.
+- *Daftar suara* disusun seperti jadwal konser: jenis di kiri, nama di kanan. Hampir
+  semuanya terlihat sekaligus dan cukup sekali ketuk.
 - *Lensa rekam* membengkokkan gelombang suara di bawahnya, karena itulah yang
   dilakukan aplikasi ini. Gelombangnya digambar dari rekaman yang sebenarnya.
-- *Kaca* hanya ada di lensa itu dan di bar navigasi, supaya tetap berarti.
+- *Kaca* hanya ada di lensa itu dan di bar mode, supaya tetap berarti.
 - *Merah* hanya berarti mic sedang terbuka atau ada masalah.
-- *Daftar suara* berupa kata besar, supaya semua suara terlihat dan cukup sekali ketuk.
 - *Bricolage Grotesque* dipilih karena bentuknya kasar dan tetap terbaca saat besar.
 
 Aturannya mengikuti [anti-slop](https://github.com/miqdadbadjuber/anti-slop), dan
@@ -92,6 +110,8 @@ rustup target add aarch64-linux-android
 
 APK ditandatangani dengan debug key komputer yang mem-build. Kalau build
 berikutnya dibuat di komputer lain, hapus dulu aplikasi lama sebelum memasang.
+
+Build pertama mengunduh model AI (33 MB) dari Hugging Face dan mencocokkan SHA-256-nya.
 
 ## Menguji
 

@@ -1,3 +1,6 @@
+import java.net.URI
+import java.security.MessageDigest
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
@@ -20,8 +23,8 @@ android {
         applicationId = "app.fuckchanger"
         minSdk = 33
         targetSdk = 36
-        versionCode = 2
-        versionName = "0.2.0"
+        versionCode = 3
+        versionName = "0.3.0"
         ndk { abiFilters += targetAbi }
     }
     buildTypes {
@@ -84,8 +87,34 @@ val cargoBuild = tasks.register<CargoBuild>("cargoBuild") {
     )
 }
 
+/** The AI voice model is too big for git, so it is fetched once and checked. */
+abstract class FetchModel : DefaultTask() {
+    @get:Input abstract val source: Property<String>
+    /** File name to SHA-256. */
+    @get:Input abstract val files: MapProperty<String, String>
+    @get:OutputDirectory abstract val output: DirectoryProperty
+
+    @TaskAction
+    fun run() = files.get().forEach { (name, sum) ->
+        val f = output.get().file("ai/$name").asFile
+        f.parentFile.mkdirs()
+        URI("${source.get()}/$name").toURL().openStream().use { i -> f.outputStream().use { i.copyTo(it) } }
+        val got = MessageDigest.getInstance("SHA-256").digest(f.readBytes()).joinToString("") { "%02x".format(it) }
+        check(got == sum) { "$name is not the expected file: $got" }
+    }
+}
+
+val fetchModel = tasks.register<FetchModel>("fetchModel") {
+    source = "https://huggingface.co/moonbox-dev/OpenVoiceV2-ONNX/resolve/1be2e319a10a88ff2d268eb1ec2977740df729f2/int8"
+    files = mapOf(
+        "converter.onnx" to "17c254cb33ca437f192d80e3bdc9cfdde39620aeb995a472345352e393955b64",
+        "ref_encoder.onnx" to "2e8b8b34c880b6f5759b31e7a8ee4ac0a5eeeca2362ec5d1270c10793703ad02",
+    )
+}
+
 androidComponents {
     onVariants { v ->
+        v.sources.assets?.addGeneratedSourceDirectory(fetchModel, FetchModel::output)
         v.sources.jniLibs?.addGeneratedSourceDirectory(cargoBuild, CargoBuild::output)
     }
 }
@@ -96,6 +125,7 @@ dependencies {
     implementation("androidx.activity:activity-compose:1.11.0")
     implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.9.4")
     implementation("androidx.core:core-ktx:1.17.0")
+    implementation("com.microsoft.onnxruntime:onnxruntime-android:1.23.2")
     implementation("dev.rikka.shizuku:api:13.1.5")
     implementation("dev.rikka.shizuku:provider:13.1.5")
 }

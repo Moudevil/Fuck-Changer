@@ -116,7 +116,7 @@ const fn preset(
 }
 
 pub const PRESETS: &[Preset] = &[
-    preset("Cewek", "cewek", "Cewek", "Natural", Params {
+    preset("Perempuan", "cewek", "Cewek", "Natural", Params {
         target_hz: 205.0,
         formant: 2.8,
         range: 0.95,
@@ -124,7 +124,7 @@ pub const PRESETS: &[Preset] = &[
         eq: [0.0, 1.5, 0.0, 0.0, -1.5, -4.0, -1.0, 1.0],
         ..HUMAN
     }),
-    preset("Cewek", "imut", "Imut", "Tinggi, ceria", Params {
+    preset("Perempuan", "imut", "Imut", "Tinggi, ceria", Params {
         target_hz: 255.0,
         formant: 4.0,
         range: 1.15,
@@ -132,7 +132,7 @@ pub const PRESETS: &[Preset] = &[
         eq: [-2.0, 1.0, 0.0, 0.0, -1.0, -2.5, 0.0, 1.5],
         ..HUMAN
     }),
-    preset("Cewek", "dewasa", "Dewasa", "Rendah, lembut", Params {
+    preset("Perempuan", "dewasa", "Dewasa", "Rendah, lembut", Params {
         target_hz: 180.0,
         formant: 2.2,
         range: 0.85,
@@ -140,21 +140,21 @@ pub const PRESETS: &[Preset] = &[
         eq: [1.0, 1.5, 0.0, 0.0, -2.0, -4.5, -1.0, 1.0],
         ..HUMAN
     }),
-    preset("Cowok", "cowok", "Cowok", "Natural", Params {
+    preset("Laki-laki", "cowok", "Cowok", "Natural", Params {
         target_hz: 115.0,
         formant: -2.8,
         range: 1.15,
         eq: [0.0, 0.0, 0.0, 0.0, 1.5, 5.0, 2.0, 0.0],
         ..HUMAN
     }),
-    preset("Cowok", "berat", "Berat", "Dalam, tebal", Params {
+    preset("Laki-laki", "berat", "Berat", "Dalam, tebal", Params {
         target_hz: 88.0,
         formant: -4.0,
         range: 1.05,
         eq: [2.0, 1.0, 0.0, 0.0, 1.5, 4.0, 1.0, 0.0],
         ..HUMAN
     }),
-    preset("Cowok", "muda", "Muda", "Ringan", Params {
+    preset("Laki-laki", "muda", "Muda", "Ringan", Params {
         target_hz: 140.0,
         formant: -1.6,
         range: 1.2,

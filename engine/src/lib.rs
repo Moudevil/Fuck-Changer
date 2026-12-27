@@ -9,10 +9,12 @@ pub mod pitch;
 mod psola;
 mod resample;
 mod speaker;
+mod spectrum;
 
 pub use matching::{match_voice, usual_pitch, Print, PRINT_LEN};
 pub use params::{param_names, Params, Preset, PARAM_COUNT, PRESETS};
 pub use resample::resample;
+pub use spectrum::spectrogram;
 
 use denoise::Denoiser;
 use fx::{saturate, soft_limit, Biquad, Breath, Chorus, Delay, Leveler, Reverb, Ring};

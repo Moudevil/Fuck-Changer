@@ -9,7 +9,6 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
@@ -33,25 +32,18 @@ import androidx.compose.ui.unit.dp
 import app.fuckchanger.Mode
 import kotlinx.coroutines.launch
 
-private val Mode.icon
-    get() = when (this) {
-        Mode.RECORD -> Icons.Mic
-        Mode.LIVE -> Icons.Headset
-        Mode.MIC -> Icons.Cast
-    }
-
-val NavHeight = 66.dp
-private val Inset = 5.dp
+val BarHeight = 52.dp
+private val Inset = 4.dp
 
 /**
- * A glass bar over the page, with a drop that sits on the current tab. Holding
+ * A glass bar over the voices, with a drop that sits on the current tab. Holding
  * the drop swells it into a lens that can be dragged to another tab. The mode
  * only changes on release, because passing over a tab would stop a recording.
  *
  * [redraw] reads whatever moves behind the bar.
  */
 @Composable
-fun NavBar(page: Backdrop, current: Mode, pick: (Mode) -> Unit, modifier: Modifier, redraw: () -> Any?) {
+fun ModeBar(page: Backdrop, current: Mode, pick: (Mode) -> Unit, modifier: Modifier, redraw: () -> Any?) {
     val tones = LocalTones.current
     val haptic = LocalHapticFeedback.current
     val scope = rememberCoroutineScope()
@@ -62,12 +54,13 @@ fun NavBar(page: Backdrop, current: Mode, pick: (Mode) -> Unit, modifier: Modifi
     val spot = remember { Animatable(current.ordinal.toFloat()) }
     val held = remember { Animatable(0f) }
     val pickNow by rememberUpdatedState(pick)
+    val currentNow by rememberUpdatedState(current)
 
     LaunchedEffect(current) { spot.animateTo(current.ordinal.toFloat(), spring(0.72f, 420f)) }
 
     // Dark enough on its own for the labels, whatever scrolls behind.
     val plate = Glass(
-        radius = NavHeight / 2, bezel = 18.dp, depth = (-20).dp, split = 0.12f, blur = 3.dp,
+        radius = BarHeight / 2, bezel = 16.dp, depth = (-20).dp, split = 0.12f, blur = 3.dp,
         rim = 0.8f, tint = tones.panel.copy(alpha = 0.74f),
     )
 
@@ -80,7 +73,7 @@ fun NavBar(page: Backdrop, current: Mode, pick: (Mode) -> Unit, modifier: Modifi
 
     Box(
         modifier
-            .height(NavHeight)
+            .height(BarHeight)
             .holdsGlass(bar)
             .drawBehind {
                 redraw()
@@ -108,7 +101,7 @@ fun NavBar(page: Backdrop, current: Mode, pick: (Mode) -> Unit, modifier: Modifi
                     val (at, s) = rect(size, Inset.toPx())
                     val h = held.value
                     val g = Glass(
-                        radius = NavHeight, bezel = 16.dp, depth = 12.dp * h, zoom = 1f + 0.16f * h,
+                        radius = BarHeight, bezel = 16.dp, depth = 12.dp * h, zoom = 1f + 0.16f * h,
                         split = 0.2f * h, rim = 0.35f + 0.65f * h, under = tones.mark,
                     )
                     with(drop) { draw(chosen, g, at, s) }
@@ -133,10 +126,9 @@ fun NavBar(page: Backdrop, current: Mode, pick: (Mode) -> Unit, modifier: Modifi
                             scope.launch { spot.snapTo(over) }
                         }
                         scope.launch { held.animateTo(0f, spring(0.55f, 500f)) }
-                        if (!finished) tick = -1
-                        val to = modes.getOrNull(tick)
-                        scope.launch { spot.animateTo((to?.ordinal ?: tick.coerceAtLeast(0)).toFloat(), spring(0.72f, 420f)) }
-                        if (to != null) pickNow(to)
+                        val to = if (finished) modes[tick] else currentNow
+                        scope.launch { spot.animateTo(to.ordinal.toFloat(), spring(0.72f, 420f)) }
+                        if (finished) pickNow(to)
                     }
                 },
         )
@@ -147,7 +139,7 @@ fun NavBar(page: Backdrop, current: Mode, pick: (Mode) -> Unit, modifier: Modifi
 private fun Tabs(current: Mode, color: Color, pick: ((Mode) -> Unit)?, modifier: Modifier) {
     Row(modifier.fillMaxSize().padding(Inset)) {
         Mode.entries.forEach { mode ->
-            Column(
+            Box(
                 Modifier
                     .weight(1f)
                     .fillMaxHeight()
@@ -155,11 +147,9 @@ private fun Tabs(current: Mode, color: Color, pick: ((Mode) -> Unit)?, modifier:
                         if (pick == null) Modifier
                         else Modifier.focusRing(CircleShape).selectable(mode == current, role = Role.Tab) { pick(mode) },
                     ),
-                Arrangement.spacedBy(2.dp, Alignment.CenterVertically),
-                Alignment.CenterHorizontally,
+                Alignment.Center,
             ) {
-                Icon(mode.icon, null, Modifier.size(22.dp), tint = color)
-                Text(mode.title, color = color, style = MaterialTheme.typography.labelSmall, maxLines = 1)
+                Text(mode.title, color = color, style = MaterialTheme.typography.labelLarge, maxLines = 1)
             }
         }
     }

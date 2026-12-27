@@ -4,7 +4,7 @@
 //! after `destroy`; the mutex lets the UI change settings while audio runs.
 
 use engine::{
-    match_voice, param_names, render, resample, Engine, Params, Print, PARAM_COUNT, PRESETS, PRINT_LEN,
+    match_voice, param_names, render, resample, spectrogram, Engine, Params, Print, PARAM_COUNT, PRESETS, PRINT_LEN,
 };
 use jni::objects::{JClass, JFloatArray, JShortArray};
 use jni::sys::{jboolean, jfloat, jfloatArray, jint, jlong, jshortArray, jstring};
@@ -170,6 +170,18 @@ pub extern "system" fn Java_app_fuckchanger_audio_Engine_resample(
 ) -> jshortArray {
     read_pcm(&env, &pcm)
         .and_then(|x| new_pcm(&env, &resample(&x, rate(from), rate(to))))
+        .unwrap_or(null_mut())
+}
+
+/// Rows of 513 magnitudes for the AI voice model, from 22.05 kHz audio.
+#[no_mangle]
+pub extern "system" fn Java_app_fuckchanger_audio_Engine_spectrogram(
+    env: JNIEnv,
+    _: JClass,
+    pcm: JShortArray,
+) -> jfloatArray {
+    read_pcm(&env, &pcm)
+        .and_then(|x| new_floats(&env, &spectrogram(&x)))
         .unwrap_or(null_mut())
 }
 

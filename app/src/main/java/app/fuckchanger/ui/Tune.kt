@@ -2,11 +2,16 @@ package app.fuckchanger.ui
 
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.dp
 import app.fuckchanger.AppModel
 import app.fuckchanger.Mode
@@ -53,13 +58,18 @@ private val Sections = listOf(
 @Composable
 fun TuneSheet(m: AppModel, close: () -> Unit) {
     var naming by remember { mutableStateOf(false) }
-    ModalBottomSheet(close, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), shape = Block) {
+    ModalBottomSheet(
+        close, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), shape = Block,
+        contentColor = LocalTones.current.text,
+    ) {
         Column(Modifier.padding(horizontal = 20.dp)) {
             Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween, Alignment.CenterVertically) {
                 Text("Racik ${m.voice?.name ?: "suara"}", Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
                 TextButton({ m.voice?.let(m::choose) }, enabled = m.tweaked) { Text("Ulangi dari awal") }
             }
+            Text(status(m), color = LocalTones.current.muted, style = MaterialTheme.typography.bodySmall)
             Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()).padding(bottom = 16.dp)) {
+                NoiseSwitch(m)
                 Sections.forEach { (title, knobs) ->
                     Text(
                         title,
@@ -89,6 +99,10 @@ private fun Dial(m: AppModel, k: Knob) {
     }
     Slider(
         value = v.coerceIn(k.range),
+        modifier = Modifier.semantics {
+            contentDescription = k.name
+            stateDescription = k.show(v)
+        },
         onValueChange = { x -> m.tweak { p -> k.index.forEach { p[it] = x } } },
         valueRange = k.range,
         onValueChangeFinished = { if (m.mode == Mode.RECORD && m.take != null && !m.recording) m.play() },
@@ -106,4 +120,31 @@ private fun NameDialog(cancel: () -> Unit, done: (String) -> Unit) {
         dismissButton = { TextButton(cancel) { Text("Batal") } },
         shape = Block,
     )
+}
+
+/** Belongs to the room, not to the voice, so it stays when another voice is chosen. */
+@Composable
+private fun NoiseSwitch(m: AppModel) {
+    val t = LocalTones.current
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .focusRing()
+            .toggleable(m.denoise, role = Role.Switch) { m.toggleDenoise() }
+            .padding(vertical = 8.dp),
+        Arrangement.spacedBy(16.dp),
+        Alignment.CenterVertically,
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text("Peredam bising", style = MaterialTheme.typography.titleMedium)
+            Text("Membuang suara kipas dan ruangan", color = t.muted, style = MaterialTheme.typography.bodySmall)
+        }
+        Switch(
+            m.denoise, null,
+            colors = SwitchDefaults.colors(
+                checkedThumbColor = t.onMark, checkedTrackColor = t.mark,
+                uncheckedThumbColor = t.muted, uncheckedTrackColor = t.panel, uncheckedBorderColor = t.muted,
+            ),
+        )
+    }
 }

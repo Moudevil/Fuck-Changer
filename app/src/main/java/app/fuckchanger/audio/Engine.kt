@@ -51,6 +51,9 @@ class Engine(sampleRate: Int, params: FloatArray, speakerHz: Float = 0f) : AutoC
         @JvmStatic external fun render(sampleRate: Int, params: FloatArray, pcm: ShortArray): ShortArray?
         @JvmStatic external fun resample(pcm: ShortArray, from: Int, to: Int): ShortArray?
 
+        /** Rows of 513 magnitudes for the AI voice model, from 22.05 kHz audio. */
+        @JvmStatic external fun spectrogram(pcm: ShortArray): FloatArray?
+
         /** Summary of a voice; the first value is its usual pitch in Hz. */
         @JvmStatic external fun voicePrint(sampleRate: Int, pcm: ShortArray): FloatArray?
         @JvmStatic external fun matchVoice(from: FloatArray, to: FloatArray): FloatArray?
@@ -60,7 +63,22 @@ class Engine(sampleRate: Int, params: FloatArray, speakerHz: Float = 0f) : AutoC
     }
 }
 
-class Voice(val id: String, val group: String, val name: String, val hint: String, val params: FloatArray)
+class Voice(
+    val id: String,
+    val group: String,
+    val name: String,
+    val hint: String,
+    val params: FloatArray,
+    val ai: Ai? = null,
+)
+
+/**
+ * How the AI recognises a voice.
+ * @property mark 256 numbers that describe the sound of the person.
+ * @property base the settings that imitate the same voice without AI. The AI
+ *   replaces these, so only changes made on top of them are applied after it.
+ */
+class Ai(val mark: FloatArray, val base: FloatArray)
 
 /** Positions in the parameter array, looked up by their Rust names. */
 object P {
@@ -76,6 +94,7 @@ object P {
     val ECHO_MS = at("echo_ms")
     val ECHO_MIX = at("echo_mix")
     val REVERB = at("reverb_mix")
+    val LEVEL = at("level")
     val DENOISE = at("denoise")
     val GAIN = at("gain_db")
     val EQ = at("eq0")

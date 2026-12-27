@@ -17,6 +17,8 @@ import androidx.core.content.FileProvider
 import androidx.core.content.edit
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import app.fuckchanger.ai.Cloner
+import app.fuckchanger.audio.Ai
 import app.fuckchanger.audio.Engine
 import app.fuckchanger.audio.LiveMonitor
 import app.fuckchanger.audio.P
@@ -29,10 +31,14 @@ import app.fuckchanger.mic.IVirtualMic
 import app.fuckchanger.mic.VirtualMicClient
 import app.fuckchanger.mic.VirtualMicClient.Access
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.nio.ByteBuffer
@@ -56,7 +62,8 @@ class AppModel(app: Application) : AndroidViewModel(app) {
     private val store = CustomVoices(prefs)
     var custom by mutableStateOf(store.load())
         private set
-    val voices: List<Voice> get() = Engine.presets + custom
+    val voices: List<Voice> get() = aiVoices + Engine.presets + custom
+    val aiVoices = loadAiVoices(app)
 
     /** Id of the chosen voice; it stays chosen while its sliders are moved. */
     var voiceId by mutableStateOf(prefs.getString("voice", null) ?: "cewek")
@@ -93,6 +100,22 @@ class AppModel(app: Application) : AndroidViewModel(app) {
         private set
     var busy by mutableStateOf(false)
         private set
+    /** Seconds the AI still needs, 0 when it takes longer than expected, null while it is not converting. */
+    var aiLeft by mutableStateOf<Int?>(null)
+        private set
+    private val cloner = Cloner(object : Cloner.Notes {
+        override var threads
+            get() = prefs.getInt("aiThreads", 0)
+            set(v) = prefs.edit { putInt("aiThreads", v) }
+        override var pace
+            get() = prefs.getFloat("aiPace", 0.02f)
+            set(v) = prefs.edit { putFloat("aiPace", v) }
+    }) { name -> app.assets.open("ai/$name").use { it.readBytes() } }
+    private var converted: Converted? = null
+    private val converting = Mutex()
+    /** The first AI voice takes longer, because the app measures how this phone works best. */
+    val aiIsNew get() = prefs.getInt("aiThreads", 0) == 0
+    private var visible = true
     private var recorder: Recorder? = null
     private var player: Player? = null
     private var rendering: Job? = null
@@ -158,8 +181,8 @@ class AppModel(app: Application) : AndroidViewModel(app) {
 
     // ---- custom voices ----
 
-    fun saveVoice(name: String, hint: String = "Racikan", p: FloatArray = params) {
-        val v = Voice("my-${System.currentTimeMillis()}", CUSTOM, name.trim().ifEmpty { "Suaraku" }, hint, p)
+    fun saveVoice(name: String, hint: String = "Racikan", p: FloatArray = params, ai: Ai? = voice?.ai) {
+        val v = Voice("my-${System.currentTimeMillis()}", CUSTOM, name.trim().ifEmpty { "Suaraku" }, hint, p, ai)
         custom = custom + v
         store.save(custom)
         choose(v)
@@ -171,24 +194,20 @@ class AppModel(app: Application) : AndroidViewModel(app) {
         if (voiceId == v.id) choose(Engine.presets.first())
     }
 
-    /** Makes a voice with the pitch and colour of the person in [uri]. */
-    fun imitate(uri: Uri) {
-        val me = myPrint
-        if (me == null) {
-            message = "Rekam suaramu sendiri dulu, sekitar 5 detik, supaya bisa dibandingkan dengan contohnya."
-            return
+    /** Makes a voice that sounds like the person in [uri]. */
+    fun imitate(uri: Uri) = working("Gagal membaca contoh") {
+        val app = getApplication<Application>()
+        val pcm = withContext(Dispatchers.Default) { readAudio(app, uri, 60) }
+        val print = withContext(Dispatchers.Default) { Engine.voicePrint(Engine.RATE, pcm) }
+        val mark = cloner.identify(pcm)
+        if (print == null || mark == null) {
+            message = "Suara orangnya kurang jelas. Pakai contoh 5 detik atau lebih, tanpa musik."
+            return@working
         }
-        working("Gagal membaca contoh") {
-            val app = getApplication<Application>()
-            val p = withContext(Dispatchers.Default) {
-                Engine.voicePrint(Engine.RATE, readAudio(app, uri, 60))?.let { Engine.matchVoice(me, it) }
-            }
-            if (p == null) {
-                message = "Suara orangnya kurang jelas. Pakai contoh 5 detik atau lebih, tanpa musik."
-            } else {
-                saveVoice(nameOf(uri), "Tiruan, ${p[P.TARGET_HZ].toInt()} Hz", p)
-            }
-        }
+        // Without AI only the pitch and colour can follow, and the colour needs a recording of the user.
+        val p = myPrint?.let { Engine.matchVoice(it, print) }
+            ?: CustomVoices.NEUTRAL.copyOf().also { it[P.TARGET_HZ] = print[0] }
+        saveVoice(nameOf(uri), "Tiruan AI, ${print[0].toInt()} Hz", p, Ai(mark, p))
     }
 
     private fun nameOf(uri: Uri): String {
@@ -240,6 +259,7 @@ class AppModel(app: Application) : AndroidViewModel(app) {
 
     /** Leaving the app frees the mic. The virtual mic keeps going on purpose. */
     fun onBackground() {
+        visible = false
         recorder?.stop()
         player?.stop()
         monitor?.stop()
@@ -257,6 +277,7 @@ class AppModel(app: Application) : AndroidViewModel(app) {
             return
         }
         player?.stop()
+        rendering?.cancel()
         recording = true
         recorder = Recorder(
             onLevel = { l -> ui { level = l } },
@@ -308,19 +329,73 @@ class AppModel(app: Application) : AndroidViewModel(app) {
         prefs.edit { putString("print", print.joinToString(",")) }
     }
 
+    /**
+     * [pcm] in the chosen voice. An AI voice takes three steps: the engine
+     * brings the pitch to the person, the AI gives it their sound, and the
+     * engine adds what the user changed on top.
+     */
+    private suspend fun changed(pcm: ShortArray): ShortArray? = withContext(Dispatchers.Default) {
+        val p = params
+        val ai = voice?.ai ?: return@withContext Engine.render(Engine.RATE, effective(p), pcm)
+        val first = CustomVoices.NEUTRAL.copyOf()
+        val rest = CustomVoices.NEUTRAL.copyOf()
+        for (i in p.indices) if (i in PITCHES) first[i] = p[i] else rest[i] += p[i] - ai.base[i]
+        first[P.LEVEL] = ai.base[P.LEVEL]
+        val before = effective(first)
+
+        // Saving while it still converts waits here and then takes the same result.
+        val done = converting.withLock {
+            converted?.takeIf { it.of(pcm, before, ai) }?.let { return@withLock it }
+            val ready = Engine.render(Engine.RATE, before, pcm) ?: return@withLock null
+            val out = coroutineScope {
+                val clock = launch {
+                    while (true) {
+                        delay(1000)
+                        aiLeft = aiLeft?.let { maxOf(it - 1, 0) }
+                    }
+                }
+                try {
+                    cloner.convert(ready, ai.mark) { aiLeft = it }
+                } finally {
+                    clock.cancel()
+                    aiLeft = null
+                }
+            } ?: return@withLock null
+            Converted(pcm, before, ai.mark, out).also { converted = it }
+        } ?: return@withContext null
+        if (rest.contentEquals(CustomVoices.NEUTRAL)) done.out else Engine.render(Engine.RATE, rest, done.out)
+    }
+
+    /** The last AI result, because playing, saving and sharing all need it. */
+    private class Converted(val pcm: ShortArray, val before: FloatArray, val mark: FloatArray, val out: ShortArray) {
+        fun of(pcm: ShortArray, before: FloatArray, ai: Ai) =
+            this.pcm === pcm && this.before.contentEquals(before) && mark.contentEquals(ai.mark)
+    }
+
     fun play() {
         val pcm = take ?: return
         val p = params
-        val e = effective(p)
         player?.stop()
         player = null
         playing = false
         preparing = true
         rendering?.cancel()
-        rendering = viewModelScope.launch {
-            val out = withContext(Dispatchers.Default) { Engine.render(Engine.RATE, e, pcm) }
-            preparing = false
-            if (out == null || recording || mode != Mode.RECORD || p !== params) return@launch
+        lateinit var job: Job
+        job = viewModelScope.launch(start = CoroutineStart.LAZY) {
+            val out = try {
+                changed(pcm)
+            } catch (e: Exception) {
+                if (e is CancellationException) throw e
+                message = "Suara gagal diproses: ${e.message ?: e.javaClass.simpleName}"
+                null
+            } finally {
+                if (rendering === job) preparing = false
+            }
+            if (out == null) {
+                if (voice?.ai != null && message == null) message = "AI butuh rekaman yang ada suaranya, minimal 1 detik."
+                return@launch
+            }
+            if (recording || !visible || mode != Mode.RECORD || p !== params) return@launch
             lateinit var me: Player
             me = Player(out) {
                 ui {
@@ -334,6 +409,8 @@ class AppModel(app: Application) : AndroidViewModel(app) {
             playing = true
             me.start()
         }
+        rendering = job
+        job.start()
     }
 
     fun stopPlaying() {
@@ -341,7 +418,7 @@ class AppModel(app: Application) : AndroidViewModel(app) {
     }
 
     private suspend fun export(dir: File): File? = withContext(Dispatchers.Default) {
-        val out = Engine.render(Engine.RATE, effective(), take ?: return@withContext null) ?: return@withContext null
+        val out = checkNotNull(changed(take ?: return@withContext null)) { "tidak ada suara di rekaman" }
         dir.mkdirs()
         val stamp = SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(Date())
         File(dir, "suara-$stamp.m4a").also { writeM4a(out, it) }
@@ -436,6 +513,11 @@ class AppModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    fun onForeground() {
+        visible = true
+        refreshMic()
+    }
+
     fun refreshMic() {
         micAccess = mic.access
         if (mode == Mode.MIC && micAccess == Access.READY) mic.connect()
@@ -494,6 +576,7 @@ class AppModel(app: Application) : AndroidViewModel(app) {
     }
 
     private companion object {
+        val PITCHES = setOf(P.TARGET_HZ, P.RANGE, P.PITCH)
         val BLUETOOTH = setOf(
             AudioDeviceInfo.TYPE_BLUETOOTH_A2DP,
             AudioDeviceInfo.TYPE_BLUETOOTH_SCO,

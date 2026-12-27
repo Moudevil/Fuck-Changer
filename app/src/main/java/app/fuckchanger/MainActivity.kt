@@ -36,8 +36,11 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        val clear = SystemBarStyle.auto(Color.TRANSPARENT, Color.TRANSPARENT)
-        enableEdgeToEdge(clear, clear)
+        // The bottom half of the screen has the opposite brightness.
+        enableEdgeToEdge(
+            SystemBarStyle.auto(Color.TRANSPARENT, Color.TRANSPARENT),
+            SystemBarStyle.auto(Color.TRANSPARENT, Color.TRANSPARENT) { !it.configuration.isNightModeActive },
+        )
         window.isNavigationBarContrastEnforced = false
         setContent { App(model, ::withMic, ::startActivity) }
         if (savedInstanceState == null) receive(intent)
@@ -56,7 +59,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
-        model.refreshMic()
+        model.onForeground()
     }
 
     override fun onStop() {
