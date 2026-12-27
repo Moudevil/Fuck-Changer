@@ -58,7 +58,7 @@ object InjectTest {
         repeat(seconds) {
             Thread.sleep(1000)
             val who = inj.clients().joinToString { "${it.name} changed=${it.changed} muted=${it.muted}" }
-            println("running=${inj.isRunning} level=%.2f micMuted=${inj.micMuted()} error=${inj.error} [$who]".format(inj.level))
+            println("running=${inj.isRunning} route=${inj.routeName} in=%.5f out=%.2f micMuted=${inj.micMuted()} error=${inj.error} [$who]".format(inj.inputLevel, inj.level))
         }
         inj.stop()
         println("stopped")

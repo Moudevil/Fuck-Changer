@@ -12,10 +12,11 @@ import kotlin.concurrent.thread
 /** Mic → engine → headset, so you can hear the effect on yourself. */
 class LiveMonitor(
     params: FloatArray,
+    speakerHz: Float,
     private val onLevel: (Float) -> Unit,
     private val onEnd: (error: String?) -> Unit,
 ) {
-    private val engine = Engine(Engine.RATE, params)
+    private val engine = Engine(Engine.RATE, params, speakerHz)
     @Volatile private var running = true
 
     fun set(params: FloatArray) = engine.set(params)

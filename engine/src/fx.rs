@@ -182,3 +182,99 @@ pub fn soft_limit(x: f32) -> f32 {
         x.signum() * (0.8 + 0.2 * ((a - 0.8) / 0.2 * PI / 4.0).tanh())
     }
 }
+
+impl Biquad {
+    pub fn peak(sr: f32, hz: f32, db: f32) -> Self {
+        let a = 10f32.powf(db / 40.0);
+        let w = TAU * hz.min(sr * 0.45) / sr;
+        let alpha = w.sin() / 2.0;
+        let a0 = 1.0 + alpha / a;
+        let mid = -2.0 * w.cos() / a0;
+        Self {
+            b0: (1.0 + alpha * a) / a0,
+            b1: mid,
+            b2: (1.0 - alpha * a) / a0,
+            a1: mid,
+            a2: (1.0 - alpha / a) / a0,
+            z1: 0.0,
+            z2: 0.0,
+        }
+    }
+
+    pub fn bandpass(sr: f32, hz: f32, q: f32) -> Self {
+        let w = TAU * hz.min(sr * 0.45) / sr;
+        let alpha = w.sin() / (2.0 * q);
+        let a0 = 1.0 + alpha;
+        Self {
+            b0: alpha / a0,
+            b1: 0.0,
+            b2: -alpha / a0,
+            a1: -2.0 * w.cos() / a0,
+            a2: (1.0 - alpha) / a0,
+            z1: 0.0,
+            z2: 0.0,
+        }
+    }
+}
+
+/// Swaps part of the highs for noise that follows the same loudness.
+pub struct Breath {
+    split: Biquad,
+    shape: Biquad,
+    env: f32,
+    noise_env: f32,
+    attack: f32,
+    rng: u32,
+}
+
+impl Breath {
+    pub fn new(sr: f32) -> Self {
+        Self {
+            split: Biquad::highpass(sr, 3200.0),
+            shape: Biquad::highpass(sr, 3200.0),
+            env: 0.0,
+            noise_env: 1e-3,
+            attack: 1.0 - (-1.0 / (sr * 0.002)).exp(),
+            rng: 0x1234_5678,
+        }
+    }
+
+    pub fn run(&mut self, x: f32, amount: f32) -> f32 {
+        self.rng ^= self.rng << 13;
+        self.rng ^= self.rng >> 17;
+        self.rng ^= self.rng << 5;
+        let white = self.rng as f32 / u32::MAX as f32 * 2.0 - 1.0;
+        let hi = self.split.run(x);
+        let n = self.shape.run(white);
+        self.env += (hi * hi - self.env) * self.attack;
+        self.noise_env += (n * n - self.noise_env) * self.attack * 0.02;
+        let noise = n * (self.env / (self.noise_env + 1e-9)).sqrt();
+        // Equal power, so the overall brightness does not change.
+        x - hi + hi * (1.0 - amount).sqrt() + noise * amount.sqrt()
+    }
+}
+
+/// Gentle compressor with make-up gain.
+pub struct Leveler {
+    env: f32,
+    gain: f32,
+    up: f32,
+    down: f32,
+}
+
+impl Leveler {
+    pub fn new(sr: f32) -> Self {
+        let k = |ms: f32| 1.0 - (-1000.0 / (sr * ms)).exp();
+        Self { env: 0.0, gain: 1.0, up: k(8.0), down: k(150.0) }
+    }
+
+    pub fn run(&mut self, x: f32, amount: f32) -> f32 {
+        let p = x * x;
+        self.env += (p - self.env) * if p > self.env { self.up } else { self.down };
+        let db = 10.0 * (self.env + 1e-9).log10();
+        // Pull speech towards -20 dB. Below -50 dB it is background: leave it.
+        let want = if db > -50.0 { ((-20.0 - db) * 0.6 * amount).clamp(-12.0, 9.0) } else { 0.0 };
+        self.gain += (10f32.powf(want / 20.0) - self.gain) * self.down;
+        x * self.gain
+    }
+}

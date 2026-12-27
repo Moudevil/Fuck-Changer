@@ -3,7 +3,7 @@
 use crate::fx::Biquad;
 
 const DECIM: usize = 4;
-pub const MIN_HZ: f32 = 75.0;
+pub const MIN_HZ: f32 = 70.0;
 pub const MAX_HZ: f32 = 500.0;
 
 pub struct PitchDetector {
@@ -23,6 +23,7 @@ pub struct PitchDetector {
     recent: [f32; 3],
     /// Current period in full-rate samples, `None` while unvoiced.
     pub period: Option<f32>,
+    fresh: bool,
 }
 
 impl PitchDetector {
@@ -47,6 +48,7 @@ impl PitchDetector {
             nsdf: vec![0.0; lag_max + 2],
             recent: [0.0; 3],
             period: None,
+            fresh: false,
         }
     }
 
@@ -69,6 +71,7 @@ impl PitchDetector {
             let mut r = self.recent;
             r.sort_by(f32::total_cmp);
             self.period = (r[1] > 0.0).then_some(r[1]);
+            self.fresh = true;
         }
     }
 
@@ -106,6 +109,11 @@ impl PitchDetector {
         let den = a - 2.0 * b + c;
         let off = if den.abs() > 1e-9 { (0.5 * (a - c) / den).clamp(-0.5, 0.5) } else { 0.0 };
         Some((l as f32 + off) * DECIM as f32)
+    }
+
+    /// True once for every new analysis frame (5 ms).
+    pub fn take_frame(&mut self) -> bool {
+        std::mem::take(&mut self.fresh)
     }
 
     pub fn hz(&self) -> Option<f32> {

@@ -1,22 +1,34 @@
 //! Voice changer DSP. Pure Rust with no platform code, so it runs the same on
 //! a phone and in tests on a PC. Audio is mono `f32` in -1..1.
 
+mod denoise;
 mod fx;
+mod matching;
 pub mod params;
 pub mod pitch;
 mod psola;
+mod resample;
+mod speaker;
 
-pub use params::{Params, Preset, PARAM_COUNT, PRESETS};
+pub use matching::{match_voice, usual_pitch, Print, PRINT_LEN};
+pub use params::{param_names, Params, Preset, PARAM_COUNT, PRESETS};
+pub use resample::resample;
 
-use fx::{saturate, soft_limit, Biquad, Chorus, Delay, Reverb, Ring};
+use denoise::Denoiser;
+use fx::{saturate, soft_limit, Biquad, Breath, Chorus, Delay, Leveler, Reverb, Ring};
+use params::EQ_HZ;
 use psola::Psola;
 
 pub struct Engine {
     sr: f32,
     p: Params,
     rumble: Biquad,
+    denoiser: Option<Denoiser>,
     psola: Psola,
     dry: Delay,
+    breath: Breath,
+    leveler: Leveler,
+    eq: [Biquad; EQ_HZ.len()],
     low_cut: [Biquad; 2],
     high_cut: [Biquad; 2],
     ring: Ring,
@@ -33,8 +45,12 @@ impl Engine {
             sr,
             p: params,
             rumble: Biquad::highpass(sr, 65.0),
+            denoiser: None,
             dry: Delay::new(psola.latency() + 8),
             psola,
+            breath: Breath::new(sr),
+            leveler: Leveler::new(sr),
+            eq: [Biquad::default(); EQ_HZ.len()],
             low_cut: [Biquad::default(); 2],
             high_cut: [Biquad::default(); 2],
             ring: Ring::new(sr),
@@ -48,6 +64,13 @@ impl Engine {
 
     pub fn set_params(&mut self, p: Params) {
         self.p = p;
+        let want = p.denoise >= 0.5 && self.sr == 48_000.0;
+        if want != self.denoiser.is_some() {
+            self.denoiser = want.then(Denoiser::new);
+        }
+        for ((f, hz), db) in self.eq.iter_mut().zip(EQ_HZ).zip(p.eq) {
+            f.retune(Biquad::peak(self.sr, hz, db));
+        }
         for f in &mut self.low_cut {
             f.retune(Biquad::highpass(self.sr, p.low_cut.max(10.0)));
         }
@@ -56,9 +79,20 @@ impl Engine {
         }
     }
 
-    /// Delay added by the processing, in samples. The same for every preset.
+    /// Tells the engine the speaker's usual pitch, so voices with a target are
+    /// right from the first word. `lock` stops it from adapting further.
+    pub fn assume_speaker(&mut self, hz: f32, lock: bool) {
+        self.psola.speaker.assume(hz, lock);
+    }
+
+    /// Usual pitch of the speaker as learned so far.
+    pub fn speaker_hz(&self) -> Option<f32> {
+        self.psola.speaker.hz()
+    }
+
+    /// Delay added by the processing, in samples. Only `denoise` changes it.
     pub fn latency(&self) -> usize {
-        self.psola.latency()
+        self.psola.latency() + if self.denoiser.is_some() { Denoiser::LATENCY } else { 0 }
     }
 
     /// Pitch of the speaker right now, if they are voicing.
@@ -74,14 +108,32 @@ impl Engine {
 
     fn tick(&mut self, x: f32) -> f32 {
         let p = self.p;
-        let x = self.rumble.run(x);
+        let mut x = self.rumble.run(x);
+        if let Some(d) = &mut self.denoiser {
+            x = d.run(x);
+        }
 
-        // Both paths always run so switching presets mid-sentence is seamless.
+        // Both paths always run so switching voices mid-sentence is seamless.
         self.dry.push(x);
         let shifted = self.psola.run(x, &p);
-        let reshape = p.pitch != 0.0 || p.formant != 0.0 || p.robot_hz > 0.0 || p.whisper > 0.0;
+        let reshape = p.pitch != 0.0
+            || p.formant != 0.0
+            || p.target_hz > 0.0
+            || p.robot_hz > 0.0
+            || p.whisper > 0.0;
         let mut y = if reshape { shifted } else { self.dry.tap(self.psola.latency() as f32 + 1.0) };
 
+        if p.breath > 0.0 {
+            y = self.breath.run(y, p.breath);
+        }
+        for (f, db) in self.eq.iter_mut().zip(p.eq) {
+            if db != 0.0 {
+                y = f.run(y);
+            }
+        }
+        if p.level > 0.0 {
+            y = self.leveler.run(y, p.level);
+        }
         if p.ring_hz > 0.0 && p.ring_mix > 0.0 {
             y = self.ring.run(y, p.ring_hz, p.ring_mix);
         }
@@ -110,10 +162,16 @@ impl Engine {
     }
 }
 
-/// Processes a whole recording and removes the latency. Effects with a tail
-/// (echo, reverb) get up to 1.5 s of extra room at the end.
+/// Processes a whole recording and removes the latency. The speaker's pitch is
+/// measured up front. Effects with a tail (echo, reverb) get up to 1.5 s of
+/// extra room at the end.
 pub fn render(sample_rate: u32, params: Params, input: &[f32]) -> Vec<f32> {
     let mut e = Engine::new(sample_rate, params);
+    if params.target_hz > 0.0 {
+        if let Some(hz) = usual_pitch(sample_rate, input) {
+            e.assume_speaker(hz, true);
+        }
+    }
     let lat = e.latency();
     let has_tail = (params.echo_ms > 0.0 && params.echo_mix > 0.0) || params.reverb_mix > 0.0;
     let tail = if has_tail { sample_rate as usize * 3 / 2 } else { 0 };

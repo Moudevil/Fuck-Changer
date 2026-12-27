@@ -1,7 +1,9 @@
 package app.fuckchanger
 
 import android.Manifest
+import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
@@ -9,6 +11,7 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts.RequestPermission
 import androidx.activity.viewModels
+import androidx.core.content.IntentCompat
 import app.fuckchanger.ui.App
 
 class MainActivity : ComponentActivity() {
@@ -35,6 +38,18 @@ class MainActivity : ComponentActivity() {
         val clear = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
         enableEdgeToEdge(clear, clear)
         setContent { App(model, ::withMic, ::startActivity) }
+        if (savedInstanceState == null) receive(intent)
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        receive(intent)
+    }
+
+    /** A voice note or video shared from another app. */
+    private fun receive(intent: Intent) {
+        if (intent.action != Intent.ACTION_SEND) return
+        IntentCompat.getParcelableExtra(intent, Intent.EXTRA_STREAM, Uri::class.java)?.let(model::importAudio)
     }
 
     override fun onResume() {

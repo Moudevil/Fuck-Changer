@@ -3,9 +3,11 @@
 //! A handle is a boxed `Mutex<Engine>`. Kotlin owns it and must not use it
 //! after `destroy`; the mutex lets the UI change settings while audio runs.
 
-use engine::{render, Engine, Params, PARAM_COUNT, PRESETS};
+use engine::{
+    match_voice, param_names, render, resample, Engine, Params, Print, PARAM_COUNT, PRESETS, PRINT_LEN,
+};
 use jni::objects::{JClass, JFloatArray, JShortArray};
-use jni::sys::{jfloat, jfloatArray, jint, jlong, jshortArray, jstring};
+use jni::sys::{jboolean, jfloat, jfloatArray, jint, jlong, jshortArray, jstring};
 use jni::JNIEnv;
 use std::ptr::null_mut;
 use std::sync::{Mutex, MutexGuard, PoisonError};
@@ -39,6 +41,29 @@ fn to_i16(v: f32) -> i16 {
     (v * 32767.0) as i16
 }
 
+fn rate(v: jint) -> u32 {
+    v.clamp(8000, 192_000) as u32
+}
+
+fn read_pcm(env: &JNIEnv, a: &JShortArray) -> jni::errors::Result<Vec<f32>> {
+    let mut raw = vec![0i16; env.get_array_length(a)? as usize];
+    env.get_short_array_region(a, 0, &mut raw)?;
+    Ok(raw.iter().map(|&v| v as f32 / 32768.0).collect())
+}
+
+fn new_pcm(env: &JNIEnv, x: &[f32]) -> jni::errors::Result<jshortArray> {
+    let pcm: Vec<i16> = x.iter().map(|&v| to_i16(v)).collect();
+    let out = env.new_short_array(pcm.len() as jint)?;
+    env.set_short_array_region(&out, 0, &pcm)?;
+    Ok(out.into_raw())
+}
+
+fn new_floats(env: &JNIEnv, x: &[f32]) -> jni::errors::Result<jfloatArray> {
+    let out = env.new_float_array(x.len() as jint)?;
+    env.set_float_array_region(&out, 0, x)?;
+    Ok(out.into_raw())
+}
+
 #[no_mangle]
 pub extern "system" fn Java_app_fuckchanger_audio_Engine_create(
     mut env: JNIEnv,
@@ -47,7 +72,7 @@ pub extern "system" fn Java_app_fuckchanger_audio_Engine_create(
     params: JFloatArray,
 ) -> jlong {
     let p = read_params(&mut env, &params);
-    let engine = Engine::new(sample_rate.clamp(8000, 192_000) as u32, p);
+    let engine = Engine::new(rate(sample_rate), p);
     let s = Session { engine, pcm: Vec::new(), float: Vec::new() };
     Box::into_raw(Box::new(Mutex::new(s))) as jlong
 }
@@ -107,6 +132,20 @@ pub extern "system" fn Java_app_fuckchanger_audio_Engine_detectedHz(
     session(h).and_then(|s| s.engine.detected_hz()).unwrap_or(0.0)
 }
 
+/// Tells the engine the speaker's usual pitch; `lock` stops further learning.
+#[no_mangle]
+pub extern "system" fn Java_app_fuckchanger_audio_Engine_assumeSpeaker(
+    _: JNIEnv,
+    _: JClass,
+    h: jlong,
+    hz: jfloat,
+    lock: jboolean,
+) {
+    if let Some(mut s) = session(h) {
+        s.engine.assume_speaker(hz, lock != 0);
+    }
+}
+
 #[no_mangle]
 pub extern "system" fn Java_app_fuckchanger_audio_Engine_render(
     mut env: JNIEnv,
@@ -116,28 +155,78 @@ pub extern "system" fn Java_app_fuckchanger_audio_Engine_render(
     pcm: JShortArray,
 ) -> jshortArray {
     let p = read_params(&mut env, &params);
-    let run = || -> jni::errors::Result<jshortArray> {
-        let mut raw = vec![0i16; env.get_array_length(&pcm)? as usize];
-        env.get_short_array_region(&pcm, 0, &mut raw)?;
-        let x: Vec<f32> = raw.iter().map(|&v| v as f32 / 32768.0).collect();
-        let y: Vec<i16> = render(sample_rate.clamp(8000, 192_000) as u32, p, &x)
-            .into_iter()
-            .map(to_i16)
-            .collect();
-        let out = env.new_short_array(y.len() as jint)?;
-        env.set_short_array_region(&out, 0, &y)?;
-        Ok(out.into_raw())
-    };
-    run().unwrap_or(null_mut())
+    read_pcm(&env, &pcm)
+        .and_then(|x| new_pcm(&env, &render(rate(sample_rate), p, &x)))
+        .unwrap_or(null_mut())
 }
 
-/// Presets as `id|name` lines, in the same order as `presetParams`.
+#[no_mangle]
+pub extern "system" fn Java_app_fuckchanger_audio_Engine_resample(
+    env: JNIEnv,
+    _: JClass,
+    pcm: JShortArray,
+    from: jint,
+    to: jint,
+) -> jshortArray {
+    read_pcm(&env, &pcm)
+        .and_then(|x| new_pcm(&env, &resample(&x, rate(from), rate(to))))
+        .unwrap_or(null_mut())
+}
+
+/// Voice summary for `matchVoice`, or null without enough speech. The first
+/// value is the usual pitch in Hz.
+#[no_mangle]
+pub extern "system" fn Java_app_fuckchanger_audio_Engine_voicePrint(
+    env: JNIEnv,
+    _: JClass,
+    sample_rate: jint,
+    pcm: JShortArray,
+) -> jfloatArray {
+    let Ok(x) = read_pcm(&env, &pcm) else { return null_mut() };
+    Print::of(rate(sample_rate), &x)
+        .and_then(|p| new_floats(&env, &p.to_vec()).ok())
+        .unwrap_or(null_mut())
+}
+
+/// Settings that move the first voice towards the second, or null.
+#[no_mangle]
+pub extern "system" fn Java_app_fuckchanger_audio_Engine_matchVoice(
+    env: JNIEnv,
+    _: JClass,
+    from: JFloatArray,
+    to: JFloatArray,
+) -> jfloatArray {
+    let read = |a: &JFloatArray| {
+        let mut v = [0.0f32; PRINT_LEN];
+        if env.get_array_length(a).ok()? as usize != PRINT_LEN {
+            return None;
+        }
+        env.get_float_array_region(a, 0, &mut v).ok()?;
+        Print::from_slice(&v)
+    };
+    let (Some(from), Some(to)) = (read(&from), read(&to)) else { return null_mut() };
+    new_floats(&env, &match_voice(&from, &to).to_array()).unwrap_or(null_mut())
+}
+
+/// Parameter names, one per line, in array order.
+#[no_mangle]
+pub extern "system" fn Java_app_fuckchanger_audio_Engine_paramNames(
+    env: JNIEnv,
+    _: JClass,
+) -> jstring {
+    env.new_string(param_names().join("\n")).map_or(null_mut(), |s| s.into_raw())
+}
+
+/// Presets as `id|group|name|hint` lines, in the same order as `presetParams`.
 #[no_mangle]
 pub extern "system" fn Java_app_fuckchanger_audio_Engine_presetNames(
     env: JNIEnv,
     _: JClass,
 ) -> jstring {
-    let s: Vec<String> = PRESETS.iter().map(|p| format!("{}|{}", p.id, p.name)).collect();
+    let s: Vec<String> = PRESETS
+        .iter()
+        .map(|p| [p.id, p.group, p.name, p.hint].join("|"))
+        .collect();
     env.new_string(s.join("\n")).map_or(null_mut(), |s| s.into_raw())
 }
 
@@ -148,10 +237,5 @@ pub extern "system" fn Java_app_fuckchanger_audio_Engine_presetParams(
     index: jint,
 ) -> jfloatArray {
     let p = PRESETS.get(index as usize).map_or(Params::NEUTRAL, |p| p.params);
-    let run = || -> jni::errors::Result<jfloatArray> {
-        let a = env.new_float_array(PARAM_COUNT as jint)?;
-        env.set_float_array_region(&a, 0, &p.to_array())?;
-        Ok(a.into_raw())
-    };
-    run().unwrap_or(null_mut())
+    new_floats(&env, &p.to_array()).unwrap_or(null_mut())
 }

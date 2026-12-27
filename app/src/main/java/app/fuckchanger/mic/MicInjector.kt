@@ -9,7 +9,7 @@ import android.media.AudioManager
 import android.media.AudioRecord
 import android.media.AudioRecordingConfiguration
 import android.media.AudioTrack
-import android.media.MediaRecorder
+import android.media.MediaRecorder.AudioSource
 import android.os.Looper
 import android.os.Process
 import android.util.Log
@@ -32,6 +32,7 @@ import kotlin.concurrent.thread
 class MicInjector(private val context: Context) {
     private val policy = AtomicReference<Any?>()
     private var worker: Thread? = null
+    private var watcher: Thread? = null
     private var engine: Engine? = null
 
     @Volatile private var running = false
@@ -43,19 +44,33 @@ class MicInjector(private val context: Context) {
 
     val isRunning get() = running
 
+    /** What the microphone itself delivers, before the engine. */
+    @Volatile var inputLevel = 0f
+        private set
+
+    /** Length of the current run of exact zeros from the microphone, in samples. */
+    @Volatile private var zeros = 0
+
+    val routeName get() = route.name
+    private val audio = context.getSystemService(AudioManager::class.java)
+
     /** Stands in for the mic in tests: fills the block and returns its length. */
     var testSource: ((ShortArray) -> Int)? = null
 
     @Synchronized
-    fun start(params: FloatArray) {
+    fun start(params: FloatArray, speakerHz: Float = 0f) {
         stop()
         error = null
         try {
             val sink = register()
-            val eng = Engine(Engine.RATE, params)
+            val eng = Engine(Engine.RATE, params, speakerHz)
             engine = eng
             running = true
+            route = Route.NORMAL
+            directWorks = true
+            wait = 0
             worker = thread(name = "virtual-mic") { pump(eng, sink) }
+            if (testSource == null) watcher = thread(name = "virtual-mic-route") { watch() }
         } catch (e: Throwable) {
             unregister()
             throw if (e is InvocationTargetException) e.targetException else e
@@ -65,6 +80,9 @@ class MicInjector(private val context: Context) {
     @Synchronized
     fun stop() {
         running = false
+        watcher?.interrupt()
+        watcher?.join()
+        watcher = null
         worker?.join()
         worker = null
         engine?.close()
@@ -139,7 +157,29 @@ class MicInjector(private val context: Context) {
         }
     }
 
-    private fun openMic(): AudioRecord {
+    /**
+     * Android lets only one ordinary recorder run at a time and mutes the rest.
+     *
+     * [NORMAL] is enough next to calls, whose recording is marked private, and
+     * brings echo cancelling. [DIRECT] is for everything else (live streaming,
+     * voice notes, screen recorders): the "voice uplink" source does not take
+     * part in that contest, and as the shell user we may use it and point it at
+     * the real microphone.
+     */
+    private enum class Route { NORMAL, DIRECT }
+
+    @Volatile private var route = Route.NORMAL
+    /** Cleared when [Route.DIRECT] failed; then it is only tried when there is nothing to lose. */
+    @Volatile private var directWorks = true
+    /** Rounds of [watch] to stay on the normal route after a failure. */
+    @Volatile private var wait = 0
+    @Volatile private var directSources = intArrayOf(AudioSource.VOICE_UPLINK, AudioSource.VOICE_CALL)
+
+    private fun openMic(route: Route): AudioRecord {
+        val sources = when (route) {
+            Route.NORMAL -> intArrayOf(AudioSource.VOICE_COMMUNICATION, AudioSource.MIC)
+            Route.DIRECT -> directSources
+        }
         val format = AudioFormat.Builder()
             .setSampleRate(Engine.RATE)
             .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
@@ -148,21 +188,23 @@ class MicInjector(private val context: Context) {
         val min = AudioRecord.getMinBufferSize(
             Engine.RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT,
         )
-        // VOICE_COMMUNICATION brings echo cancelling, needed on loudspeaker.
-        val sources = intArrayOf(MediaRecorder.AudioSource.VOICE_COMMUNICATION, MediaRecorder.AudioSource.MIC)
         var last: Exception? = null
         for (source in sources) {
             try {
-                val rec = AudioRecord.Builder()
+                if (route == Route.DIRECT) pointAtMic(source)
+                val b = AudioRecord.Builder()
                     .setContext(context)
                     .setAudioSource(source)
                     .setAudioFormat(format)
                     .setBufferSizeInBytes(maxOf(min, Engine.RATE / 12 * 2))
-                    // Only one app at a time may record "privately". The call
-                    // app needs that slot, otherwise Android mutes one of us.
-                    .setPrivacySensitive(false)
-                    .build()
-                if (rec.state == AudioRecord.STATE_INITIALIZED) return rec
+                // The private slot belongs to the call app; taking it would
+                // mute the call.
+                if (route == Route.NORMAL) b.setPrivacySensitive(false)
+                val rec = b.build()
+                if (rec.state == AudioRecord.STATE_INITIALIZED) {
+                    rec.startRecording()
+                    if (rec.recordingState == AudioRecord.RECORDSTATE_RECORDING) return rec
+                }
                 rec.release()
             } catch (e: Exception) {
                 last = e
@@ -171,22 +213,96 @@ class MicInjector(private val context: Context) {
         throw IllegalStateException("mic tidak bisa dibuka", last)
     }
 
+    /** Uplink normally means the modem's side of a phone call; aim it at the mic. */
+    private fun pointAtMic(source: Int) {
+        val inputs = audio.getDevices(AudioManager.GET_DEVICES_INPUTS)
+        val mic = MIC_TYPES.firstNotNullOfOrNull { t -> inputs.firstOrNull { it.type == t } } ?: return
+        val attr = Class.forName("android.media.AudioDeviceAttributes")
+        val target = attr.getConstructor(AudioDeviceInfo::class.java).newInstance(mic)
+        AudioManager::class.java
+            .getMethod("setPreferredDeviceForCapturePreset", Int::class.javaPrimitiveType, attr)
+            .invoke(audio, source, target)
+    }
+
+    private fun unpointMic() {
+        for (source in intArrayOf(AudioSource.VOICE_UPLINK, AudioSource.VOICE_CALL)) try {
+            AudioManager::class.java
+                .getMethod("clearPreferredDevicesForCapturePreset", Int::class.javaPrimitiveType)
+                .invoke(audio, source)
+        } catch (e: ReflectiveOperationException) {
+            Log.w(TAG, "clear preset", e)
+        }
+    }
+
+    /** Picks the route from who else is recording. Runs beside the audio thread. */
+    private fun watch() {
+        var idle = 0
+        try {
+            while (running) {
+                val all = activeRecordings()
+                val others = all.filter { it.clientAudioSessionId != ourSession && it.clientAudioSource != HOTWORD }
+                val muted = all.any { it.clientAudioSessionId == ourSession && it.isClientSilenced }
+                val contested = others.any { it.clientAudioSource !in PRIVATE_SOURCES }
+                idle = if (others.isEmpty()) idle + 1 else 0
+                if (wait > 0) wait--
+                when {
+                    // A working microphone always has some noise.
+                    route == Route.DIRECT && zeros > 3 * Engine.RATE -> {
+                        Log.w(TAG, "direct route is silent, source ${directSources[0]}")
+                        directSources = directSources.reversedArray()
+                        directWorks = false
+                        route = Route.NORMAL
+                        zeros = 0
+                        wait = RETRY
+                    }
+                    route == Route.NORMAL && wait == 0 && (muted || contested && directWorks) -> route = Route.DIRECT
+                    // Back to the echo-cancelled mic once nobody is listening.
+                    route == Route.DIRECT && idle >= 8 -> route = Route.NORMAL
+                }
+                Thread.sleep(250)
+            }
+        } catch (_: InterruptedException) {
+            // Stopped.
+        } catch (e: Exception) {
+            // The voice keeps running on the route it has.
+            Log.w(TAG, "watch", e)
+        }
+    }
+
     private fun pump(engine: Engine, sink: AudioTrack) {
         Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_AUDIO)
         var mic: AudioRecord? = null
+        var open: Route? = null
         try {
-            val test = testSource
-            if (test == null) {
-                mic = openMic()
-                ourSession = mic.audioSessionId
-                mic.startRecording()
-            }
             sink.play()
+            val test = testSource
             val mono = ShortArray(480)
             val stereo = ShortArray(960)
             while (running) {
+                var want = route
+                if (test == null && open != want) {
+                    mic?.release()
+                    mic = null
+                    mic = try {
+                        openMic(want)
+                    } catch (e: IllegalStateException) {
+                        if (want == Route.NORMAL) throw e
+                        Log.w(TAG, "direct route refused", e)
+                        directWorks = false
+                        wait = RETRY
+                        want = Route.NORMAL
+                        route = want
+                        openMic(want)
+                    }
+                    ourSession = mic.audioSessionId
+                    open = want
+                    zeros = 0
+                    Log.i(TAG, "route=$want")
+                }
                 val n = test?.invoke(mono) ?: mic!!.read(mono, 0, mono.size)
                 check(n > 0) { "mic terputus ($n)" }
+                inputLevel = peak(mono, n)
+                zeros = if (inputLevel == 0f) zeros + n else 0
                 engine.process(mono, n)
                 level = peak(mono, n)
                 for (i in 0 until n) {
@@ -204,6 +320,7 @@ class MicInjector(private val context: Context) {
             // Also after a failure: a policy with nothing feeding it would
             // leave every other app recording silence.
             unregister()
+            unpointMic()
             mic?.release()
             sink.release()
         }
@@ -213,7 +330,7 @@ class MicInjector(private val context: Context) {
 
     /** Who is recording now, and whether Android gave them our voice. */
     fun clients(): List<Client> = activeRecordings()
-        .filter { it.clientAudioSessionId != ourSession }
+        .filter { it.clientAudioSessionId != ourSession && it.clientAudioSource != HOTWORD }
         .map { c ->
             Client(
                 name = label(c),
@@ -226,7 +343,7 @@ class MicInjector(private val context: Context) {
     fun micMuted() = activeRecordings().any { it.clientAudioSessionId == ourSession && it.isClientSilenced }
 
     private fun activeRecordings(): List<AudioRecordingConfiguration> =
-        context.getSystemService(AudioManager::class.java).activeRecordingConfigurations
+        audio.activeRecordingConfigurations
 
     private fun label(c: AudioRecordingConfiguration): String {
         val pkg = AudioRecordingConfiguration::class.java.getMethod("getClientPackageName").invoke(c) as String?
@@ -241,5 +358,18 @@ class MicInjector(private val context: Context) {
 
     private companion object {
         const val TAG = "MicInjector"
+        const val RETRY = 12
+
+        /** MediaRecorder.AudioSource.HOTWORD: the assistant listening for its name. */
+        const val HOTWORD = 1999
+
+        /** These record "privately" by default, which leaves our mic alone. */
+        val PRIVATE_SOURCES = setOf(AudioSource.VOICE_COMMUNICATION, AudioSource.CAMCORDER)
+
+        val MIC_TYPES = listOf(
+            AudioDeviceInfo.TYPE_WIRED_HEADSET,
+            AudioDeviceInfo.TYPE_USB_HEADSET,
+            AudioDeviceInfo.TYPE_BUILTIN_MIC,
+        )
     }
 }

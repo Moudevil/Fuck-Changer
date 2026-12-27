@@ -1,8 +1,13 @@
 package app.fuckchanger.audio
 
 /** The Rust voice engine (`jni/src/lib.rs`). Mono 16-bit PCM in and out. */
-class Engine(sampleRate: Int, params: FloatArray) : AutoCloseable {
+class Engine(sampleRate: Int, params: FloatArray, speakerHz: Float = 0f) : AutoCloseable {
     private var handle = create(sampleRate, params)
+
+    init {
+        // A starting point only; the engine keeps following the speaker.
+        if (speakerHz > 0f) assumeSpeaker(handle, speakerHz, false)
+    }
 
     /** Safe to call while another thread is in [process]. */
     @Synchronized
@@ -28,38 +33,54 @@ class Engine(sampleRate: Int, params: FloatArray) : AutoCloseable {
             System.loadLibrary("changer")
         }
 
-        val presets: List<Preset> by lazy {
+        val presets: List<Voice> by lazy {
             presetNames().lines().mapIndexed { i, line ->
-                val (id, name) = line.split('|')
-                Preset(id, name, presetParams(i))
+                val (id, group, name, hint) = line.split('|')
+                Voice(id, group, name, hint, presetParams(i))
             }
         }
+
+        val names: List<String> by lazy { paramNames().lines() }
 
         @JvmStatic external fun create(sampleRate: Int, params: FloatArray): Long
         @JvmStatic external fun destroy(handle: Long)
         @JvmStatic external fun setParams(handle: Long, params: FloatArray)
+        @JvmStatic external fun assumeSpeaker(handle: Long, hz: Float, lock: Boolean)
         @JvmStatic external fun process(handle: Long, buf: ShortArray, n: Int)
         @JvmStatic external fun detectedHz(handle: Long): Float
         @JvmStatic external fun render(sampleRate: Int, params: FloatArray, pcm: ShortArray): ShortArray?
+        @JvmStatic external fun resample(pcm: ShortArray, from: Int, to: Int): ShortArray?
+
+        /** Summary of a voice; the first value is its usual pitch in Hz. */
+        @JvmStatic external fun voicePrint(sampleRate: Int, pcm: ShortArray): FloatArray?
+        @JvmStatic external fun matchVoice(from: FloatArray, to: FloatArray): FloatArray?
+        @JvmStatic external fun paramNames(): String
         @JvmStatic external fun presetNames(): String
         @JvmStatic external fun presetParams(index: Int): FloatArray
     }
 }
 
-class Preset(val id: String, val name: String, val params: FloatArray)
+class Voice(val id: String, val group: String, val name: String, val hint: String, val params: FloatArray)
 
-/** Positions in the parameter array; the order matches `Params` in Rust. */
+/** Positions in the parameter array, looked up by their Rust names. */
 object P {
-    const val PITCH = 0
-    const val FORMANT = 1
-    const val ROBOT_HZ = 2
-    const val WHISPER = 3
-    const val DRIVE = 8
-    const val CHORUS = 9
-    const val ECHO_MS = 10
-    const val ECHO_MIX = 11
-    const val REVERB = 12
-    const val GAIN = 14
+    val PITCH = at("pitch")
+    val FORMANT = at("formant")
+    val TARGET_HZ = at("target_hz")
+    val RANGE = at("range")
+    val BREATH = at("breath")
+    val ROBOT_HZ = at("robot_hz")
+    val WHISPER = at("whisper")
+    val DRIVE = at("drive")
+    val CHORUS = at("chorus")
+    val ECHO_MS = at("echo_ms")
+    val ECHO_MIX = at("echo_mix")
+    val REVERB = at("reverb_mix")
+    val DENOISE = at("denoise")
+    val GAIN = at("gain_db")
+    val EQ = at("eq0")
+
+    private fun at(name: String) = Engine.names.indexOf(name).also { check(it >= 0) { name } }
 }
 
 /** Peak of a block as 0..1. */

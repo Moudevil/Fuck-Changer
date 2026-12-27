@@ -8,9 +8,21 @@ tanpa root dan tanpa izin internet.
 
 | Mode | Fungsi | Syarat |
 |---|---|---|
-| **Rekam** | Rekam sekali, coba semua suara, lalu simpan atau bagikan sebagai `.m4a` | – |
+| **Rekam** | Rekam atau impor audio, coba semua suara, lalu simpan atau bagikan sebagai `.m4a` | – |
 | **Live** | Dengar suaramu yang sudah diubah | Headset, sebaiknya kabel |
-| **Mic virtual** | Telepon internet, Discord, dan voice game menerima suara yang sudah diubah | [Shizuku](https://shizuku.rikka.app/) |
+| **Mic virtual** | Discord, WhatsApp, Telegram, live streaming, dan game menerima suara yang sudah diubah | [Shizuku](https://shizuku.rikka.app/) |
+
+### Suara
+
+- **Cewek** dan **Cowok** punya nada tujuan. Mesin mengukur nada bicaramu, lalu
+  menggesernya sejauh yang perlu, jadi hasilnya sama untuk suara berat maupun tinggi.
+- **Racik** membuka semua pengaturan. Hasilnya bisa disimpan di tab **Punyaku**.
+- **Tiru dari contoh suara** mendekatkan nada, intonasi, dan warna suaramu ke
+  sebuah rekaman. Ini bukan kloning AI: logat dan ciri khas orangnya tidak ikut.
+  Rekam suaramu sendiri dulu, dan pakai contoh milik sendiri atau yang diizinkan.
+- **Impor** menerima file audio atau video. Voice note dari aplikasi lain bisa
+  dikirim lewat Bagikan, lalu pilih *Ubah suara*.
+- **Peredam bising** membersihkan suara kipas dan ruangan, dengan tambahan jeda 20 ms.
 
 ### Menyiapkan mic virtual
 
@@ -24,9 +36,11 @@ diubah. Mic virtual tetap menyala walau aplikasi ini ditutup, sampai dimatikan.
 
 ### Batasan
 
-- Aplikasi yang merekam dengan cara biasa, misalnya voice note di dalam aplikasi
-  chat, bisa berebut mic dengan mic virtual. Android membisukan salah satunya.
-  Pakai mode Rekam untuk itu.
+- Untuk live streaming dan voice note, mic virtual memakai jalur mic kedua, karena
+  Android hanya memberi mic ke satu perekam biasa. Jalur ini sudah jalan di
+  emulator Android 14, tapi belum dicoba di Note 30. Kalau aplikasi menulis bahwa
+  mic dibisukan, pakai Rekam lalu Bagikan.
+- Jalur kedua itu tanpa peredam gema, jadi pakai headset saat live streaming.
 - Telepon seluler biasa tidak didukung.
 - Kalau Shizuku sering mati sendiri, keluarkan dari penghemat baterai HP.
 - Produsen HP bisa mengubah sistem audio. Kalau XOS menolak, aplikasi
@@ -42,8 +56,10 @@ app/      aplikasi Kotlin
 
 **Mesin suara.** `psola.rs` memotong suara menjadi butiran seukuran satu getaran
 pita suara. Jarak antarbutiran menentukan nada, dan kecepatan membaca butiran
-menentukan formant (warna suara), jadi keduanya bisa diatur terpisah. Efek lain
-ada di `fx.rs`, dan daftar suara ada di `params.rs`.
+menentukan formant (warna suara), jadi keduanya bisa diatur terpisah.
+`speaker.rs` mempelajari nada bicara pemakai, `matching.rs` membandingkan dua
+suara, dan `denoise.rs` memakai RNNoise lewat crate `nnnoiseless` (BSD-3-Clause).
+Efek lain ada di `fx.rs`, dan daftar suara ada di `params.rs`.
 
 **Mic virtual.** Shizuku menjalankan `VirtualMicService` sebagai user `shell`,
 yang punya izin `MODIFY_AUDIO_ROUTING`. `MicInjector` memasang audio policy yang
@@ -68,6 +84,8 @@ berikutnya dibuat di komputer lain, hapus dulu aplikasi lama sebelum memasang.
 cargo test --release -p engine
 # dengarkan semua suara di PC, tanpa HP
 cargo run --release -p engine --bin wavchange -- rekaman.wav hasil/
+# sekaligus meniru contoh suara (hasil/contoh.wav)
+cargo run --release -p engine --bin wavchange -- rekaman.wav hasil/ contoh.wav
 ```
 
 `InjectTest` di `app/src/debug` menguji mic virtual lewat `adb` tanpa Shizuku.

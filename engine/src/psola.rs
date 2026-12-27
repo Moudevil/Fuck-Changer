@@ -4,6 +4,7 @@
 
 use crate::params::Params;
 use crate::pitch::{PitchDetector, MIN_HZ};
+use crate::speaker::Speaker;
 use std::collections::VecDeque;
 
 const SIZE: usize = 1 << 14;
@@ -14,6 +15,13 @@ struct Mark {
     pos: f64,
     period: f32,
     voiced: bool,
+}
+
+/// Share of the formant setting to apply. The setting suits a speaker about an
+/// octave from the target; someone who already sounds close needs less of it.
+pub fn formant_part(base_hz: f32, target_hz: f32, formant: f32) -> f32 {
+    let distance = 12.0 * (target_hz / base_hz).log2() * formant.signum();
+    (0.35 + 0.065 * distance).clamp(0.2, 1.1)
 }
 
 pub struct Psola {
@@ -30,6 +38,7 @@ pub struct Psola {
     marks: VecDeque<Mark>,
     next_grain: f64,
     detector: PitchDetector,
+    pub speaker: Speaker,
     rng: u32,
 }
 
@@ -54,6 +63,7 @@ impl Psola {
             marks,
             next_grain: 0.0,
             detector: PitchDetector::new(sr),
+            speaker: Speaker::default(),
             rng: 0x9E37_79B9,
         }
     }
@@ -98,6 +108,11 @@ impl Psola {
         self.input[self.n as usize & MASK] = x;
         self.n += 1;
         self.detector.push(x);
+        if self.detector.take_frame() {
+            if let Some(hz) = self.detector.hz() {
+                self.speaker.hear(hz);
+            }
+        }
         self.extend_marks();
         while self.next_grain + self.lookahead as f64 <= self.n as f64 {
             self.place_grain(p);
@@ -114,7 +129,9 @@ impl Psola {
             let last = *self.marks.back().unwrap();
             let voiced = self.detector.period;
             let t = voiced.unwrap_or(self.unvoiced_period);
-            if last.pos + 1.75 * t as f64 + 4.0 > self.n as f64 {
+            // Waiting a full window puts the mark at the centre of the pitch
+            // analysis, so the first pulses of a word already count as voiced.
+            if last.pos + 1.2 * t as f64 + self.max_period as f64 > self.n as f64 {
                 return;
             }
             let pos = match voiced {
@@ -164,20 +181,30 @@ impl Psola {
         best.0 as f64
     }
 
+    /// Pitch and formant ratios for a grain spoken at `hz`.
+    fn plan(&self, hz: f32, p: &Params) -> (f32, f32) {
+        let shift = 2f32.powf(p.pitch / 12.0);
+        let (Some(base), true) = (self.speaker.hz(), p.target_hz > 0.0) else {
+            return (hz * shift, 2f32.powf(p.formant / 12.0));
+        };
+        // Move the speaker's usual pitch to the target, and scale how far they
+        // stray from it.
+        let stray = (hz / base).clamp(0.5, 2.0);
+        let out = p.target_hz * stray.powf(p.range) * shift;
+        let part = formant_part(base, p.target_hz, p.formant);
+        (out, 2f32.powf(p.formant * part / 12.0))
+    }
+
     fn place_grain(&mut self, p: &Params) {
         let t = self.next_grain;
-        let m = self
-            .marks
-            .iter()
-            .rev()
-            .find(|m| m.pos <= t)
-            .or(self.marks.front())
-            .copied()
-            .unwrap();
-        let formant = 2f32.powf(p.formant / 12.0);
+        let at = self.marks.iter().rposition(|m| m.pos <= t).unwrap_or(0);
+        let m = self.marks[at];
+        let (out_hz, formant) = self.plan(self.sr / m.period, p);
         let whispering = p.whisper > 0.0 && (p.whisper >= 1.0 || self.rand() < p.whisper);
 
         let (spacing, half_out, gain);
+        // Second grain to blend in, and its share.
+        let mut blend: Option<(f64, f32)> = None;
         if whispering {
             // The same grains at random times and signs: a noise source that
             // keeps the spectral shape of the voice.
@@ -188,12 +215,15 @@ impl Psola {
             gain = sign * (self.sr * 0.0025 / half_out).sqrt() * 0.9;
         } else if m.voiced {
             half_out = (m.period / formant).min(self.max_half_out);
-            spacing = if p.robot_hz > 0.0 {
-                self.sr / p.robot_hz
-            } else {
-                m.period / 2f32.powf(p.pitch / 12.0)
-            };
+            spacing = self.sr / if p.robot_hz > 0.0 { p.robot_hz } else { out_hz };
             gain = (spacing / half_out).sqrt().clamp(0.5, 1.6);
+            // Raising the pitch uses each pulse more than once. Gliding from
+            // the previous pulse to this one keeps the copies from being
+            // identical, which would sound metallic.
+            if at > 0 && self.marks[at - 1].voiced {
+                let a = ((t - m.pos) / m.period as f64).clamp(0.0, 1.0) as f32;
+                blend = Some((self.marks[at - 1].pos, 1.0 - a));
+            }
         } else {
             half_out = self.unvoiced_period;
             spacing = self.unvoiced_period;
@@ -210,8 +240,11 @@ impl Psola {
             }
             let tau = k as f64 - t;
             let w = 0.5 + 0.5 * (std::f64::consts::PI * tau / h).cos();
-            let v = self.read(m.pos + tau * rate) * w as f32 * gain;
-            self.out[k as usize & MASK] += v;
+            let mut v = self.read(m.pos + tau * rate);
+            if let Some((other, share)) = blend {
+                v += (self.read(other + tau * rate) - v) * share;
+            }
+            self.out[k as usize & MASK] += v * w as f32 * gain;
         }
         self.next_grain = t + spacing.max(16.0) as f64;
     }

@@ -1,4 +1,7 @@
-use engine::{pitch::PitchDetector, render, Engine, Params, PRESETS};
+use engine::{
+    match_voice, param_names, pitch::PitchDetector, render, resample, Engine, Params, Print, PARAM_COUNT,
+    PRESETS,
+};
 use std::f32::consts::TAU;
 
 const SR: u32 = 48000;
@@ -6,6 +9,11 @@ const VOWEL: [(f32, f32); 3] = [(700.0, 90.0), (1220.0, 110.0), (2600.0, 160.0)]
 
 /// Pulse train through formant resonators: a synthetic "ah".
 fn vowel(hz: f32, secs: f32) -> Vec<f32> {
+    vowel_sized(hz, secs, 1.0)
+}
+
+/// The same from a vocal tract whose formants are `size` times higher.
+fn vowel_sized(hz: f32, secs: f32, size: f32) -> Vec<f32> {
     let sr = SR as f32;
     let n = (sr * secs) as usize;
     let mut x = vec![0.0f32; n];
@@ -19,6 +27,7 @@ fn vowel(hz: f32, secs: f32) -> Vec<f32> {
     }
     let mut out = vec![0.0f32; n];
     for (f, bw) in VOWEL {
+        let f = f * size;
         let r = (-std::f32::consts::PI * bw / sr).exp();
         let a1 = 2.0 * r * (TAU * f / sr).cos();
         let (mut y1, mut y2) = (0.0f32, 0.0f32);
@@ -187,16 +196,98 @@ fn block_size_does_not_change_the_result() {
 
 #[test]
 fn latency_is_usable_live() {
-    for sr in [16000, 44100, 48000] {
-        let ms = Engine::new(sr, Params::NEUTRAL).latency() as f32 * 1000.0 / sr as f32;
-        assert!(ms < 40.0, "{ms} ms at {sr}");
+    for (denoise, limit) in [(0.0, 36.0), (1.0, 56.0)] {
+        let e = Engine::new(SR, Params { denoise, ..Params::NEUTRAL });
+        let ms = e.latency() as f32 * 1000.0 / SR as f32;
+        assert!(ms < limit, "{ms} ms with denoise={denoise}");
+    }
+}
+
+#[test]
+fn target_voices_land_on_target_for_any_speaker() {
+    for id in ["cewek", "imut", "dewasa", "cowok", "berat", "muda"] {
+        let p = PRESETS.iter().find(|p| p.id == id).unwrap().params;
+        for hz in [90.0, 125.0, 190.0, 240.0] {
+            let got = pitch_of(middle(&render(SR, p, &vowel(hz, 1.0)))).expect("voiced");
+            assert!((got / p.target_hz - 1.0).abs() < 0.03, "{id} from {hz} Hz: {got}");
+        }
+    }
+}
+
+#[test]
+fn live_engine_learns_the_speaker() {
+    let p = PRESETS.iter().find(|p| p.id == "cewek").unwrap().params;
+    let mut e = Engine::new(SR, p);
+    let mut x = vowel(100.0, 1.5);
+    e.process(&mut x);
+    assert!((e.speaker_hz().unwrap() - 100.0).abs() < 3.0);
+    let got = pitch_of(&x[x.len() / 2..]).unwrap();
+    assert!((got / p.target_hz - 1.0).abs() < 0.03, "{got}");
+}
+
+#[test]
+fn denoise_removes_room_noise_and_keeps_timing() {
+    // Low rumbling noise like a fan. Pure white hiss takes RNNoise several
+    // seconds to recognise.
+    let (mut seed, mut low) = (1u64, 0.0f32);
+    let noise: Vec<f32> = (0..SR as usize * 3)
+        .map(|_| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            low += ((seed >> 40) as f32 / (1u32 << 23) as f32 - 1.0 - low) * 0.05;
+            low * 0.2
+        })
+        .collect();
+    let y = render(SR, Params { denoise: 1.0, ..Params::NEUTRAL }, &noise);
+    assert_eq!(y.len(), noise.len());
+    let db = 20.0 * (rms(&y[SR as usize..]) / rms(&noise)).log10();
+    assert!(db < -20.0, "noise only dropped by {db:.1} dB");
+
+    let onset = SR as usize / 2;
+    let mut x = vec![0.0f32; onset];
+    x.extend(vowel(130.0, 0.6));
+    let y = render(SR, Params { denoise: 1.0, ..Params::NEUTRAL }, &x);
+    let start = y.iter().position(|v| v.abs() > 0.05).unwrap() as f32;
+    let ms = (start - onset as f32) * 1000.0 / SR as f32;
+    assert!(ms.abs() < 15.0, "starts {ms:+.1} ms off");
+}
+
+#[test]
+fn matching_recovers_pitch_and_formants() {
+    let me = Print::of(SR, &vowel(110.0, 2.0)).unwrap();
+    for (hz, size) in [(200.0, 1.18), (160.0, 1.08), (110.0, 1.0)] {
+        let other = Print::of(SR, &vowel_sized(hz, 2.0, size)).unwrap();
+        let p = match_voice(&me, &other);
+        let y = render(SR, p, &vowel(110.0, 2.0));
+        assert!((pitch_of(middle(&y)).unwrap() / hz - 1.0).abs() < 0.03);
+        let moved = first_formant(&y, hz) / first_formant(&vowel(110.0, 2.0), 110.0);
+        assert!((moved / size - 1.0).abs() < 0.12, "{hz} Hz x{size}: formant moved x{moved}");
+    }
+    assert!(Print::of(SR, &vec![0.0; SR as usize * 2]).is_none());
+    assert_eq!(Print::from_slice(&me.to_vec()).unwrap().hz, me.hz);
+}
+
+#[test]
+fn resampling_keeps_pitch_and_level() {
+    let x: Vec<f32> = (0..44100).map(|i| (TAU * 440.0 * i as f32 / 44100.0).sin() * 0.5).collect();
+    for (from, to) in [(44100, 48000), (44100, 16000), (22050, 48000)] {
+        let y = resample(&x, from, to);
+        assert!((y.len() as f32 / x.len() as f32 - to as f32 / from as f32).abs() < 0.001);
+        assert!((rms(middle(&y)) / rms(&x) - 1.0).abs() < 0.02);
+        let up = middle(&y).windows(2).filter(|w| w[0] < 0.0 && w[1] >= 0.0).count() as f32;
+        let hz = up * to as f32 / (y.len() / 2) as f32;
+        assert!((hz / (440.0 * from as f32 / 44100.0) - 1.0).abs() < 0.02, "{from}->{to}: {hz}");
     }
 }
 
 #[test]
 fn bad_parameters_are_contained() {
-    let p = Params::from_slice(&[f32::NAN, 99.0, 5.0, -3.0, f32::INFINITY]);
-    assert_eq!((p.pitch, p.formant, p.robot_hz, p.whisper, p.ring_hz), (0.0, 8.0, 0.0, 0.0, 0.0));
+    let p = Params::from_slice(&[f32::NAN, 99.0, -5.0, f32::INFINITY]);
+    assert_eq!((p.pitch, p.formant, p.target_hz, p.range, p.breath), (0.0, 8.0, 0.0, 1.0, 0.0));
+    let low = Params { target_hz: 59.0, robot_hz: 39.0, ..Params::NEUTRAL };
+    assert_eq!(Params::from_slice(&low.to_array()), Params::NEUTRAL);
+    assert_eq!(param_names().len(), PARAM_COUNT);
     for p in PRESETS {
         assert_eq!(Params::from_slice(&p.params.to_array()), p.params, "{}", p.id);
     }

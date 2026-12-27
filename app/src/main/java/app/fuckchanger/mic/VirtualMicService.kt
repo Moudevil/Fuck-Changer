@@ -11,8 +11,8 @@ import kotlin.system.exitProcess
 class VirtualMicService(context: Context) : IVirtualMic.Stub() {
     private val injector = MicInjector(ShellContext(context).also { it.installAsApplication() })
 
-    override fun start(params: FloatArray): String? = try {
-        injector.start(params)
+    override fun start(params: FloatArray, speakerHz: Float): String? = try {
+        injector.start(params, speakerHz)
         null
     } catch (e: Throwable) {
         Log.e("VirtualMic", "start", e)

@@ -1,6 +1,8 @@
 [package]
 name = "engine"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 
 [dependencies]
+# RNNoise in pure Rust; default features only add its command line tool.
+nnnoiseless = { version = "0.5.2", default-features = false }

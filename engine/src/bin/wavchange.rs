@@ -1,7 +1,9 @@
-//! Try presets on a PC: `wavchange in.wav out_dir` writes one file per preset.
+//! Try voices on a PC: `wavchange in.wav out_dir` writes one file per voice.
+//! With a third file, `wavchange in.wav out_dir example.wav`, it also writes
+//! `contoh.wav`, matched to that example.
 //! Input must be 16-bit PCM; stereo is mixed down to mono.
 
-use engine::{render, PRESETS};
+use engine::{match_voice, render, Params, Print, PRESETS};
 use std::{env, fs, path::Path, process::exit, time::Instant};
 
 fn read_wav(path: &str) -> Result<(u32, Vec<f32>), String> {
@@ -56,24 +58,43 @@ fn write_wav(path: &Path, sr: u32, s: &[f32]) -> std::io::Result<()> {
     fs::write(path, o)
 }
 
-fn main() {
-    let a: Vec<String> = env::args().collect();
-    let [_, input, out] = a.as_slice() else {
-        eprintln!("usage: wavchange <in.wav> <out_dir>");
-        exit(2);
-    };
-    let (sr, s) = read_wav(input).unwrap_or_else(|e| {
-        eprintln!("{input}: {e}");
+fn load(path: &str) -> (u32, Vec<f32>) {
+    read_wav(path).unwrap_or_else(|e| {
+        eprintln!("{path}: {e}");
         exit(1);
-    });
+    })
+}
+
+fn main() {
+    let a: Vec<String> = env::args().skip(1).collect();
+    let (input, out, example) = match a.as_slice() {
+        [i, o] => (i, o, None),
+        [i, o, e] => (i, o, Some(e)),
+        _ => {
+            eprintln!("usage: wavchange <in.wav> <out_dir> [example.wav]");
+            exit(2);
+        }
+    };
+    let (sr, s) = load(input);
+    let mut voices: Vec<(&str, Params)> = PRESETS.iter().map(|p| (p.id, p.params)).collect();
+    if let Some(e) = example {
+        let (esr, es) = load(e);
+        let (Some(from), Some(to)) = (Print::of(sr, &s), Print::of(esr, &es)) else {
+            eprintln!("both files need at least a second of speech");
+            exit(1);
+        };
+        let p = match_voice(&from, &to);
+        println!("{:.0} Hz -> {:.0} Hz: {p:.1?}", from.hz, to.hz);
+        voices.push(("contoh", p));
+    }
     let out = Path::new(out);
     let res = fs::create_dir_all(out).and_then(|_| {
-        for p in PRESETS {
+        for (id, p) in voices {
             let t = Instant::now();
-            let y = render(sr, p.params, &s);
+            let y = render(sr, p, &s);
             let speed = s.len() as f64 / sr as f64 / t.elapsed().as_secs_f64();
-            write_wav(&out.join(format!("{}.wav", p.id)), sr, &y)?;
-            println!("{:<10} {speed:.0}x realtime", p.id);
+            write_wav(&out.join(format!("{id}.wav")), sr, &y)?;
+            println!("{id:<10} {speed:.0}x realtime");
         }
         Ok(())
     });

@@ -6,7 +6,9 @@ import android.content.Intent
 import android.media.AudioDeviceInfo
 import android.media.AudioManager
 import android.os.RemoteException
+import android.net.Uri
 import android.provider.MediaStore
+import android.provider.OpenableColumns
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -17,12 +19,16 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import app.fuckchanger.audio.Engine
 import app.fuckchanger.audio.LiveMonitor
+import app.fuckchanger.audio.P
 import app.fuckchanger.audio.Player
 import app.fuckchanger.audio.Recorder
+import app.fuckchanger.audio.Voice
+import app.fuckchanger.audio.readAudio
 import app.fuckchanger.audio.writeM4a
 import app.fuckchanger.mic.IVirtualMic
 import app.fuckchanger.mic.VirtualMicClient
 import app.fuckchanger.mic.VirtualMicClient.Access
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -44,11 +50,28 @@ class AppModel(app: Application) : AndroidViewModel(app) {
 
     var mode by mutableStateOf(Mode.entries.getOrElse(prefs.getInt("mode", 0)) { Mode.RECORD })
         private set
-    /** Id of the chosen preset, or null once a slider has been moved. */
-    var preset by mutableStateOf(prefs.getString("preset", "cewek"))
+    private val store = CustomVoices(prefs)
+    var custom by mutableStateOf(store.load())
         private set
+    val voices: List<Voice> get() = Engine.presets + custom
+
+    /** Id of the chosen voice; it stays chosen while its sliders are moved. */
+    var voiceId by mutableStateOf(prefs.getString("voice", null) ?: "cewek")
+        private set
+    val voice: Voice? get() = voices.firstOrNull { it.id == voiceId }
     var params by mutableStateOf(savedParams())
         private set
+    val tweaked: Boolean get() = voice?.params?.contentEquals(params) != true
+    var denoise by mutableStateOf(prefs.getBoolean("denoise", true))
+        private set
+
+    /** Summary of the user's own voice, from their latest recording. */
+    private var myPrint: FloatArray? = savedFloats("print")
+    private val myHz get() = myPrint?.firstOrNull() ?: 0f
+
+    /** What the engine gets: the voice plus the noise setting, which belongs to the room. */
+    private fun effective(p: FloatArray = params) = p.copyOf().also { it[P.DENOISE] = if (denoise) 1f else 0f }
+
     var level by mutableFloatStateOf(0f)
         private set
     var message by mutableStateOf<String?>(null)
@@ -89,30 +112,105 @@ class AppModel(app: Application) : AndroidViewModel(app) {
 
     // ---- voice ----
 
+    private fun savedFloats(key: String): FloatArray? =
+        prefs.getString(key, null)?.split(',')?.map { it.toFloatOrNull() ?: return null }?.toFloatArray()
+
     private fun savedParams(): FloatArray {
-        val s = prefs.getString("params", null)?.split(',')?.mapNotNull { it.toFloatOrNull() }
-        val fallback = Engine.presets.first { it.id == "cewek" }.params
-        return s?.takeIf { it.size == fallback.size }?.toFloatArray() ?: fallback
+        val p = voice?.params ?: Engine.presets.first().params
+        // Skipped after an update that changed the number of settings.
+        return savedFloats("params2")?.takeIf { it.size == p.size } ?: p
     }
 
-    fun choose(id: String) {
-        preset = id
-        apply(Engine.presets.first { it.id == id }.params)
+    fun choose(v: Voice) {
+        voiceId = v.id
+        apply(v.params)
         if (mode == Mode.RECORD && take != null && !recording) play()
     }
 
-    fun tweak(index: Int, value: Float) {
-        preset = null
-        apply(params.copyOf().also { it[index] = value })
+    fun tweak(change: (FloatArray) -> Unit) = apply(params.copyOf().also(change))
+
+    fun toggleDenoise() {
+        denoise = !denoise
+        prefs.edit { putBoolean("denoise", denoise) }
+        apply(params)
     }
 
     private fun apply(p: FloatArray) {
         params = p
-        monitor?.set(p)
-        if (micOn) remote { it.setParams(p) }
+        val e = effective(p)
+        monitor?.set(e)
+        if (micOn) remote { it.setParams(e) }
         prefs.edit {
-            putString("preset", preset)
-            putString("params", p.joinToString(","))
+            putString("voice", voiceId)
+            putString("params2", p.joinToString(","))
+        }
+    }
+
+    // ---- custom voices ----
+
+    fun saveVoice(name: String, hint: String = "Racikan", p: FloatArray = params) {
+        val v = Voice("my-${System.currentTimeMillis()}", CUSTOM, name.trim().ifEmpty { "Suaraku" }, hint, p)
+        custom = custom + v
+        store.save(custom)
+        choose(v)
+    }
+
+    fun deleteVoice(v: Voice) {
+        custom = custom.filter { it.id != v.id }
+        store.save(custom)
+        if (voiceId == v.id) choose(Engine.presets.first())
+    }
+
+    /** Makes a voice with the pitch and colour of the person in [uri]. */
+    fun imitate(uri: Uri) {
+        val me = myPrint
+        if (me == null) {
+            message = "Rekam suaramu sendiri dulu, sekitar 5 detik, supaya bisa dibandingkan dengan contohnya."
+            return
+        }
+        working("Gagal membaca contoh") {
+            val app = getApplication<Application>()
+            val p = withContext(Dispatchers.Default) {
+                Engine.voicePrint(Engine.RATE, readAudio(app, uri, 60))?.let { Engine.matchVoice(me, it) }
+            }
+            if (p == null) {
+                message = "Suara orangnya kurang jelas. Pakai contoh 5 detik atau lebih, tanpa musik."
+            } else {
+                saveVoice(nameOf(uri), "Tiruan, ${p[P.TARGET_HZ].toInt()} Hz", p)
+            }
+        }
+    }
+
+    private fun nameOf(uri: Uri): String {
+        val name = getApplication<Application>().contentResolver
+            .query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
+            ?.use { if (it.moveToFirst()) it.getString(0) else null }
+        return name?.substringBeforeLast('.')?.take(18) ?: "Contoh"
+    }
+
+    /** Brings in a sound from another app or file, to be changed like a recording. */
+    fun importAudio(uri: Uri) = working("Gagal membuka audio") {
+        val app = getApplication<Application>()
+        val pcm = withContext(Dispatchers.Default) { readAudio(app, uri, Recorder.MAX_SECONDS) }
+        recorder?.stop()
+        switchTo(Mode.RECORD)
+        take = pcm
+        withContext(Dispatchers.IO) { saveTake(pcm) }
+        play()
+    }
+
+    private fun working(failure: String, block: suspend () -> Unit) {
+        if (busy) return
+        busy = true
+        viewModelScope.launch {
+            try {
+                block()
+            } catch (e: Exception) {
+                if (e is CancellationException) throw e
+                message = "$failure: ${e.message ?: e.javaClass.simpleName}"
+            } finally {
+                busy = false
+            }
         }
     }
 
@@ -159,6 +257,7 @@ class AppModel(app: Application) : AndroidViewModel(app) {
                     } else {
                         take = pcm
                         viewModelScope.launch(Dispatchers.IO) { saveTake(pcm) }
+                        viewModelScope.launch(Dispatchers.Default) { learnMyVoice(pcm) }
                         play()
                     }
                 }
@@ -166,14 +265,21 @@ class AppModel(app: Application) : AndroidViewModel(app) {
         ).also { it.start() }
     }
 
+    private fun learnMyVoice(pcm: ShortArray) {
+        val print = Engine.voicePrint(Engine.RATE, pcm) ?: return
+        myPrint = print
+        prefs.edit { putString("print", print.joinToString(",")) }
+    }
+
     fun play() {
         val pcm = take ?: return
         val p = params
+        val e = effective(p)
         player?.stop()
         player = null
         playing = false
         viewModelScope.launch {
-            val out = withContext(Dispatchers.Default) { Engine.render(Engine.RATE, p, pcm) } ?: return@launch
+            val out = withContext(Dispatchers.Default) { Engine.render(Engine.RATE, e, pcm) } ?: return@launch
             if (recording || mode != Mode.RECORD || p !== params) return@launch
             lateinit var me: Player
             me = Player(out) {
@@ -195,26 +301,16 @@ class AppModel(app: Application) : AndroidViewModel(app) {
     }
 
     private suspend fun export(dir: File): File? = withContext(Dispatchers.Default) {
-        val out = Engine.render(Engine.RATE, params, take ?: return@withContext null) ?: return@withContext null
+        val out = Engine.render(Engine.RATE, effective(), take ?: return@withContext null) ?: return@withContext null
         dir.mkdirs()
         val stamp = SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(Date())
-        File(dir, "suara-${preset ?: "racikan"}-$stamp.m4a").also { writeM4a(out, it) }
+        File(dir, "suara-$stamp.m4a").also { writeM4a(out, it) }
     }
 
-    private fun exporting(block: suspend (File) -> Unit) {
-        if (busy) return
-        busy = true
-        viewModelScope.launch {
-            try {
-                val dir = File(getApplication<Application>().cacheDir, "share")
-                withContext(Dispatchers.IO) { dir.listFiles()?.forEach { it.delete() } }
-                export(dir)?.let { block(it) }
-            } catch (e: Exception) {
-                message = "Gagal membuat file: ${e.message ?: e.javaClass.simpleName}"
-            } finally {
-                busy = false
-            }
-        }
+    private fun exporting(block: suspend (File) -> Unit) = working("Gagal membuat file") {
+        val dir = File(getApplication<Application>().cacheDir, "share")
+        withContext(Dispatchers.IO) { dir.listFiles()?.forEach { it.delete() } }
+        export(dir)?.let { block(it) }
     }
 
     fun share(start: (Intent) -> Unit) = exporting { f ->
@@ -273,7 +369,8 @@ class AppModel(app: Application) : AndroidViewModel(app) {
         if (out.type in BLUETOOTH) message = "Headset Bluetooth menambah jeda. Kabel lebih enak dipakai."
         live = true
         monitor = LiveMonitor(
-            params,
+            effective(),
+            myHz,
             onLevel = { l -> ui { level = l } },
             onEnd = { err ->
                 ui {
@@ -312,7 +409,8 @@ class AppModel(app: Application) : AndroidViewModel(app) {
     fun askMicPermission() = mic.requestPermission()
 
     fun toggleMic() {
-        val p = params
+        val p = effective()
+        val hz = myHz
         if (micOn) {
             remote {
                 it.stop()
@@ -320,7 +418,7 @@ class AppModel(app: Application) : AndroidViewModel(app) {
             }
         } else {
             remote {
-                val err = it.start(p)
+                val err = it.start(p, hz)
                 ui { if (err == null) micOn = true else message = "HP ini menolak mic virtual: $err" }
             }
         }
