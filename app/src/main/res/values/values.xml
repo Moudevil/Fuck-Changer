@@ -1,0 +1,7 @@
+<resources>
+    <string name="app_name">Fuck Changer</string>
+    <color name="ink">#17111F</color>
+    <style name="AppTheme" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@color/ink</item>
+    </style>
+</resources>
