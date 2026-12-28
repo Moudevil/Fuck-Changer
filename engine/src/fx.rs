@@ -217,24 +217,26 @@ impl Biquad {
     }
 }
 
-/// Swaps part of the highs for noise that follows the same loudness.
-pub struct Breath {
-    split: Biquad,
-    shape: Biquad,
-    env: f32,
-    noise_env: f32,
-    attack: f32,
+/// Slow breathing through a mask, in and out, quieter while someone speaks.
+pub struct Helmet {
+    sr: f32,
+    phase: f32,
+    talk: f32,
+    air: [Biquad; 2],
+    tube: Biquad,
     rng: u32,
 }
 
-impl Breath {
+impl Helmet {
+    const CYCLE: f32 = 4.2;
+
     pub fn new(sr: f32) -> Self {
         Self {
-            split: Biquad::highpass(sr, 3200.0),
-            shape: Biquad::highpass(sr, 3200.0),
-            env: 0.0,
-            noise_env: 1e-3,
-            attack: 1.0 - (-1.0 / (sr * 0.002)).exp(),
+            sr,
+            phase: 0.0,
+            talk: 0.0,
+            air: [Biquad::bandpass(sr, 1500.0, 0.9), Biquad::bandpass(sr, 700.0, 0.8)],
+            tube: Biquad::peak(sr, 420.0, 9.0),
             rng: 0x1234_5678,
         }
     }
@@ -244,13 +246,18 @@ impl Breath {
         self.rng ^= self.rng >> 17;
         self.rng ^= self.rng << 5;
         let white = self.rng as f32 / u32::MAX as f32 * 2.0 - 1.0;
-        let hi = self.split.run(x);
-        let n = self.shape.run(white);
-        self.env += (hi * hi - self.env) * self.attack;
-        self.noise_env += (n * n - self.noise_env) * self.attack * 0.02;
-        let noise = n * (self.env / (self.noise_env + 1e-9)).sqrt();
-        // Equal power, so the overall brightness does not change.
-        x - hi + hi * (1.0 - amount).sqrt() + noise * amount.sqrt()
+        self.phase = (self.phase + 1.0 / (Self::CYCLE * self.sr)).fract();
+        let a = x.abs();
+        self.talk += (a - self.talk) * if a > self.talk { 0.002 } else { 4.0 / self.sr };
+
+        // In: bright and quick. Out: darker and longer. Then a rest.
+        let hump = |from: f32, to: f32| {
+            let t = (self.phase - from) / (to - from);
+            if (0.0..1.0).contains(&t) { (PI * t.powf(0.7)).sin() } else { 0.0 }
+        };
+        let (inn, out) = (hump(0.0, 0.3), hump(0.38, 0.8));
+        let air = self.air[0].run(white) * inn + self.air[1].run(white) * out * 1.3;
+        x + self.tube.run(air) * amount * 0.22 / (1.0 + 40.0 * self.talk)
     }
 }
 

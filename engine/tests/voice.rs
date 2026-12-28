@@ -154,7 +154,8 @@ fn every_preset_keeps_a_sane_level() {
 
 #[test]
 fn silence_stays_silent() {
-    for p in PRESETS {
+    // The helmet is meant to be heard breathing.
+    for p in PRESETS.iter().filter(|p| p.params.helmet == 0.0) {
         let y = render(SR, p.params, &vec![0.0; SR as usize / 2]);
         assert!(y.iter().all(|v| v.abs() < 1e-4), "{}", p.id);
     }
@@ -291,4 +292,84 @@ fn bad_parameters_are_contained() {
     for p in PRESETS {
         assert_eq!(Params::from_slice(&p.params.to_array()), p.params, "{}", p.id);
     }
+}
+
+/// Deterministic white noise.
+fn hiss(secs: f32) -> Vec<f32> {
+    let mut r = 1u32;
+    (0..(SR as f32 * secs) as usize)
+        .map(|_| {
+            r ^= r << 13;
+            r ^= r >> 17;
+            r ^= r << 5;
+            (r as f32 / u32::MAX as f32 - 0.5) * 0.3
+        })
+        .collect()
+}
+
+#[test]
+fn consonants_do_not_buzz() {
+    // An "s" has to stay a steady hiss: no beat where its pieces join.
+    let y = render(SR, Params { formant: 3.0, ..Params::NEUTRAL }, &hiss(2.0));
+    let y = middle(&y);
+    let loud: Vec<f32> = y.iter().map(|v| v * v).collect();
+    let mean = loud.iter().sum::<f32>() / loud.len() as f32;
+    let beat: Vec<f32> = loud.iter().map(|v| v / mean - 1.0).collect();
+    // The pieces are 5 ms apart.
+    let part = |hz: f32| {
+        let (mut re, mut im) = (0.0f32, 0.0f32);
+        for (i, v) in beat.iter().enumerate() {
+            let (s, c) = (TAU * hz * i as f32 / SR as f32).sin_cos();
+            re += v * c;
+            im += v * s;
+        }
+        2.0 * re.hypot(im) / beat.len() as f32
+    };
+    assert!(part(200.0) < 0.2, "loudness swings by {}", part(200.0));
+}
+
+#[test]
+fn one_delay_for_every_pitch() {
+    // A burst must come out at the same moment whether it is hiss or voice.
+    for hz in [80.0, 120.0, 240.0] {
+        let mut x = vec![0.0; 24000];
+        x.extend(vowel(hz, 0.5));
+        x.extend(vec![0.0; 24000]);
+        let y = render(SR, Params { pitch: 5.0, ..Params::NEUTRAL }, &x);
+        let onset = |v: &[f32]| v.chunks(240).position(|c| rms(c) > 0.05).unwrap() as f32 * 5.0;
+        let off = onset(&y) - onset(&x);
+        assert!(off.abs() <= 25.0, "{hz} Hz starts {off} ms off");
+    }
+}
+
+#[test]
+fn growl_adds_an_undertone_and_vibrato_moves_the_pitch() {
+    let x = vowel(120.0, 2.0);
+    let plain = render(SR, Params { pitch: 0.01, ..Params::NEUTRAL }, &x);
+    let growl = render(SR, Params { growl: 0.8, ..Params::NEUTRAL }, &x);
+    let under = |v: &[f32]| power_at(middle(v), 60.0) / power_at(middle(v), 120.0);
+    assert!(under(&growl) > 10.0 * under(&plain), "{} vs {}", under(&growl), under(&plain));
+
+    let spread = |v: &[f32]| {
+        let mut d = PitchDetector::new(SR as f32);
+        let mut hz = vec![];
+        for &s in middle(v) {
+            d.push(s);
+            hz.extend(d.hz());
+        }
+        hz.sort_by(f32::total_cmp);
+        12.0 * (hz[hz.len() * 95 / 100] / hz[hz.len() * 5 / 100]).log2()
+    };
+    let shaky = render(SR, Params { vibrato: 1.0, ..Params::NEUTRAL }, &x);
+    assert!(spread(&plain) < 0.2, "{}", spread(&plain));
+    assert!((1.2..2.2).contains(&spread(&shaky)), "{}", spread(&shaky));
+}
+
+#[test]
+fn helmet_breathes_between_words() {
+    let y = render(SR, Params { helmet: 1.0, ..Params::NEUTRAL }, &vec![0.0; SR as usize * 9]);
+    let level: Vec<f32> = y.chunks(4800).map(rms).collect();
+    let (low, high) = level.iter().fold((1.0f32, 0.0f32), |(a, b), v| (a.min(*v), b.max(*v)));
+    assert!(high > 0.01 && high < 0.2, "{high}");
+    assert!(low < high * 0.1, "no pause between breaths: {low} vs {high}");
 }

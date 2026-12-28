@@ -6,10 +6,10 @@ mod fx;
 mod matching;
 pub mod params;
 pub mod pitch;
-mod psola;
 mod resample;
 mod speaker;
 mod spectrum;
+mod vocoder;
 
 pub use matching::{match_voice, usual_pitch, Print, PRINT_LEN};
 pub use params::{param_names, Params, Preset, PARAM_COUNT, PRESETS};
@@ -17,23 +17,23 @@ pub use resample::resample;
 pub use spectrum::spectrogram;
 
 use denoise::Denoiser;
-use fx::{saturate, soft_limit, Biquad, Breath, Chorus, Delay, Leveler, Reverb, Ring};
+use fx::{saturate, soft_limit, Biquad, Chorus, Delay, Helmet, Leveler, Reverb, Ring};
 use params::EQ_HZ;
-use psola::Psola;
+use vocoder::Vocoder;
 
 pub struct Engine {
     sr: f32,
     p: Params,
     rumble: Biquad,
     denoiser: Option<Denoiser>,
-    psola: Psola,
+    vocoder: Vocoder,
     dry: Delay,
-    breath: Breath,
     leveler: Leveler,
     eq: [Biquad; EQ_HZ.len()],
     low_cut: [Biquad; 2],
     high_cut: [Biquad; 2],
     ring: Ring,
+    helmet: Helmet,
     chorus: Chorus,
     echo: Delay,
     reverb: Reverb,
@@ -42,20 +42,20 @@ pub struct Engine {
 impl Engine {
     pub fn new(sample_rate: u32, params: Params) -> Self {
         let sr = sample_rate as f32;
-        let psola = Psola::new(sr);
+        let vocoder = Vocoder::new(sr);
         let mut e = Self {
             sr,
             p: params,
             rumble: Biquad::highpass(sr, 65.0),
             denoiser: None,
-            dry: Delay::new(psola.latency() + 8),
-            psola,
-            breath: Breath::new(sr),
+            dry: Delay::new(vocoder.latency() + 8),
+            vocoder,
             leveler: Leveler::new(sr),
             eq: [Biquad::default(); EQ_HZ.len()],
             low_cut: [Biquad::default(); 2],
             high_cut: [Biquad::default(); 2],
             ring: Ring::new(sr),
+            helmet: Helmet::new(sr),
             chorus: Chorus::new(sr),
             echo: Delay::new(sr as usize + 8),
             reverb: Reverb::new(sr),
@@ -84,22 +84,22 @@ impl Engine {
     /// Tells the engine the speaker's usual pitch, so voices with a target are
     /// right from the first word. `lock` stops it from adapting further.
     pub fn assume_speaker(&mut self, hz: f32, lock: bool) {
-        self.psola.speaker.assume(hz, lock);
+        self.vocoder.speaker.assume(hz, lock);
     }
 
     /// Usual pitch of the speaker as learned so far.
     pub fn speaker_hz(&self) -> Option<f32> {
-        self.psola.speaker.hz()
+        self.vocoder.speaker.hz()
     }
 
     /// Delay added by the processing, in samples. Only `denoise` changes it.
     pub fn latency(&self) -> usize {
-        self.psola.latency() + if self.denoiser.is_some() { Denoiser::LATENCY } else { 0 }
+        self.vocoder.latency() + if self.denoiser.is_some() { Denoiser::LATENCY } else { 0 }
     }
 
     /// Pitch of the speaker right now, if they are voicing.
     pub fn detected_hz(&self) -> Option<f32> {
-        self.psola.detected_hz()
+        self.vocoder.detected_hz()
     }
 
     pub fn process(&mut self, buf: &mut [f32]) {
@@ -117,17 +117,17 @@ impl Engine {
 
         // Both paths always run so switching voices mid-sentence is seamless.
         self.dry.push(x);
-        let shifted = self.psola.run(x, &p);
+        let shifted = self.vocoder.run(x, &p);
         let reshape = p.pitch != 0.0
             || p.formant != 0.0
             || p.target_hz > 0.0
             || p.robot_hz > 0.0
-            || p.whisper > 0.0;
-        let mut y = if reshape { shifted } else { self.dry.tap(self.psola.latency() as f32 + 1.0) };
+            || p.whisper > 0.0
+            || p.breath > 0.0
+            || p.growl > 0.0
+            || p.vibrato > 0.0;
+        let mut y = if reshape { shifted } else { self.dry.tap(self.vocoder.latency() as f32 + 1.0) };
 
-        if p.breath > 0.0 {
-            y = self.breath.run(y, p.breath);
-        }
         for (f, db) in self.eq.iter_mut().zip(p.eq) {
             if db != 0.0 {
                 y = f.run(y);
@@ -147,6 +147,9 @@ impl Engine {
         }
         if p.high_cut > 0.0 {
             y = self.high_cut.iter_mut().fold(y, |v, f| f.run(v));
+        }
+        if p.helmet > 0.0 {
+            y = self.helmet.run(y, p.helmet);
         }
         if p.chorus > 0.0 {
             y = self.chorus.run(y, p.chorus);

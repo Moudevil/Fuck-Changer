@@ -80,6 +80,8 @@ impl PitchDetector {
         for i in 0..n {
             self.frame[i] = self.hist[(self.pos + i) % n];
         }
+        // Newest first, so high voices are measured with less delay.
+        self.frame.reverse();
         let f = &self.frame;
         let energy: f32 = f.iter().map(|v| v * v).sum::<f32>() / n as f32;
         if energy < 1e-7 {
@@ -109,6 +111,13 @@ impl PitchDetector {
         let den = a - 2.0 * b + c;
         let off = if den.abs() > 1e-9 { (0.5 * (a - c) / den).clamp(-0.5, 0.5) } else { 0.0 };
         Some((l as f32 + off) * DECIM as f32)
+    }
+
+    /// How many samples ago the moment was that `period` describes: the middle
+    /// of the measured stretch, one frame back because of the median.
+    pub fn age(&self) -> usize {
+        let lag = self.period.unwrap_or(0.0) as usize / DECIM;
+        ((self.win + lag) / 2 + self.hop) * DECIM
     }
 
     /// True once for every new analysis frame (5 ms).

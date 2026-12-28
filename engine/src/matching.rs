@@ -6,7 +6,7 @@
 use crate::fx::Biquad;
 use crate::params::{Params, EQ_HZ};
 use crate::pitch::PitchDetector;
-use crate::psola::formant_part;
+use crate::vocoder::formant_part;
 
 const BANDS: usize = 36;
 const LOWEST: f32 = 200.0;
@@ -156,7 +156,7 @@ pub fn match_voice(from: &Print, to: &Print) -> Params {
         target_hz: to.hz,
         range: (to.spread / from.spread.max(0.3)).clamp(0.6, 1.6),
         formant: formant / part,
-        breath: if to.hz > 160.0 { 0.35 } else { 0.0 },
+        breath: if to.hz > 160.0 { 0.2 } else { 0.0 },
         level: 0.5,
         eq: eq.map(|v| v.unwrap_or(0.0)),
         ..Params::NEUTRAL
