@@ -36,6 +36,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -43,6 +44,7 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.util.function.BooleanSupplier
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -336,7 +338,8 @@ class AppModel(app: Application) : AndroidViewModel(app) {
      */
     private suspend fun changed(pcm: ShortArray): ShortArray? = withContext(Dispatchers.Default) {
         val p = params
-        val ai = voice?.ai ?: return@withContext Engine.render(Engine.RATE, effective(p), pcm)
+        val wanted = BooleanSupplier { isActive }
+        val ai = voice?.ai ?: return@withContext Engine.render(Engine.RATE, effective(p), pcm, wanted)
         val first = CustomVoices.NEUTRAL.copyOf()
         val rest = CustomVoices.NEUTRAL.copyOf()
         for (i in p.indices) if (i in PITCHES) first[i] = p[i] else rest[i] += p[i] - ai.base[i]
@@ -346,7 +349,7 @@ class AppModel(app: Application) : AndroidViewModel(app) {
         // Saving while it still converts waits here and then takes the same result.
         val done = converting.withLock {
             converted?.takeIf { it.of(pcm, before, ai) }?.let { return@withLock it }
-            val ready = Engine.render(Engine.RATE, before, pcm) ?: return@withLock null
+            val ready = Engine.render(Engine.RATE, before, pcm, wanted) ?: return@withLock null
             val out = coroutineScope {
                 val clock = launch {
                     while (true) {
@@ -363,7 +366,7 @@ class AppModel(app: Application) : AndroidViewModel(app) {
             } ?: return@withLock null
             Converted(pcm, before, ai.mark, out).also { converted = it }
         } ?: return@withContext null
-        if (rest.contentEquals(CustomVoices.NEUTRAL)) done.out else Engine.render(Engine.RATE, rest, done.out)
+        if (rest.contentEquals(CustomVoices.NEUTRAL)) done.out else Engine.render(Engine.RATE, rest, done.out, wanted)
     }
 
     /** The last AI result, because playing, saving and sharing all need it. */

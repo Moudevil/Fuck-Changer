@@ -17,12 +17,22 @@ tanpa root dan tanpa izin internet.
 - **AI** (Rani, Sari, Bram, Dika) mengganti suara rekaman dengan suara orang lain.
   Semua dihitung di HP, tanpa internet. Hanya untuk **Rekam**, karena terlalu berat
   untuk dipakai langsung. Di Live dan Mic virtual, suara ini memakai versi ringan.
-- **Tiru suara orang** membuat suara AI baru dari rekaman seseorang, 5 detik atau
+- **Tiru suara** membuat suara AI baru dari rekaman seseorang, 5 detik atau
   lebih. Warna suaranya ditiru, sedangkan logat dan gaya bicaramu tetap. Pakai
   suaramu sendiri atau orang yang sudah mengizinkan.
-- **Cewek** dan **Cowok** punya nada tujuan. Mesin mengukur nada bicaramu, lalu
-  menggesernya sejauh yang perlu, jadi hasilnya sama untuk suara berat maupun tinggi.
-- **Racik** membuka semua pengaturan. Hasilnya bisa disimpan di baris **Punyaku**.
+- **Cewek, Imut, Dewasa, Cowok, Berat, Muda** dibuat supaya terdengar seperti orang
+  biasa. Mesin mengukur nada bicaramu, lalu menggesernya sejauh yang perlu, jadi
+  hasilnya sama untuk suara berat maupun tinggi. Jalan di ketiga mode.
+- **Karakter** jalan di ketiga mode juga:
+  - Horor: Ghostface, Boneka Maut, Kerasukan, Monster, Bisikan Gaib
+  - Hantu: Kuntilanak, Genderuwo, Pocong, Tuyul, Nenek Lampir
+  - Jagoan: Topeng Hitam, Ksatria Malam, Pahlawan, Dewa Petir, Raja Iblis
+  - Anime & game: Gadis Anime, Gadis Dingin, Pangeran, Goblin, Robot Perang, Komentator
+  - Karakter: Bocil, Tupai, Mbah Sakti, Samaran, Robot, Alien, Bisikan
+
+  Semuanya racikan efek dari suaramu sendiri. Tidak ada rekaman aktor atau tokoh
+  yang ditiru.
+- **Racik** membuka semua pengaturan. Hasilnya bisa disimpan di bagian **Punyaku**.
 - **Impor** menerima file audio atau video. Voice note dari aplikasi lain bisa
   dikirim lewat Bagikan, lalu pilih *Ubah suara*.
 - **Peredam bising**, di dalam Racik, membersihkan suara kipas dan ruangan, dengan
@@ -33,7 +43,7 @@ tanpa root dan tanpa izin internet.
 1. Pasang Shizuku.
 2. Aktifkan Opsi pengembang, lalu Debugging nirkabel.
 3. Di Shizuku, pilih mulai lewat Debugging nirkabel. Ulangi setiap HP di-restart.
-4. Buka tab **Mic virtual**, beri izin, lalu **Nyalakan** sebelum masuk ke telepon atau voice chat.
+4. Buka tab **Mic virtual**, beri izin, lalu **Nyalakan mic virtual** sebelum masuk ke telepon atau voice chat.
 
 Tab itu menampilkan aplikasi yang sedang memakai mic dan apakah suaranya sudah
 diubah. Mic virtual tetap menyala walau aplikasi ini ditutup, sampai dimatikan.
@@ -60,9 +70,11 @@ jni/      jembatan Rust ke Kotlin
 app/      aplikasi Kotlin
 ```
 
-**Mesin suara.** `psola.rs` memotong suara menjadi butiran seukuran satu getaran
-pita suara. Jarak antarbutiran menentukan nada, dan kecepatan membaca butiran
-menentukan formant (warna suara), jadi keduanya bisa diatur terpisah.
+**Mesin suara.** `vocoder.rs` mengurai suara menjadi nada, bentuk mulut, dan napas,
+lalu menyusunnya lagi dengan nada dan bentuk mulut yang lain. Cara mengukur bentuk
+mulutnya mengikuti CheapTrick (M. Morise, 2015), dan porsi napasnya diukur dari beda
+satu getaran pita suara dengan getaran berikutnya. Konsonan tetap memakai gelombang
+aslinya. Jeda mesin 30 ms, atau 50 ms dengan peredam bising.
 `speaker.rs` mempelajari nada bicara pemakai, `matching.rs` membandingkan dua
 suara, dan `denoise.rs` memakai RNNoise lewat crate `nnnoiseless` (BSD-3-Clause).
 Efek lain ada di `fx.rs`, dan daftar suara ada di `params.rs`.
@@ -79,19 +91,17 @@ bawaan di `ai_voices.json` dihitung dari pembicara slt, clb, rms, dan bdl di
 yang punya izin `MODIFY_AUDIO_ROUTING`. `MicInjector` memasang audio policy yang
 mengalihkan semua perekaman, kecuali milik `shell`, ke jalur yang kita isi.
 
-**Tampilan.** Hitam dan kuning seperti poster konser, mengikuti nama aplikasinya,
-dengan mode terang yang ikut setelan HP. Alasan tiap pilihan:
+**Tampilan.** Biru tua dan abu-abu, selalu gelap. Alasan tiap pilihan:
 
-- *Layar dibagi dua.* Atas untuk memilih suara, bawah untuk memakainya. Bagian
-  bawah diam di tempat, jadi tombol rekam selalu ada di bawah jempol.
-- *Warna bagian bawah dibalik*, supaya batas keduanya jelas tanpa kotak atau bayangan.
-- *Daftar suara* disusun seperti jadwal konser: jenis di kiri, nama di kanan. Hampir
-  semuanya terlihat sekaligus dan cukup sekali ketuk.
-- *Lensa rekam* membengkokkan gelombang suara di bawahnya, karena itulah yang
-  dilakukan aplikasi ini. Gelombangnya digambar dari rekaman yang sebenarnya.
-- *Kaca* hanya ada di lensa itu dan di bar mode, supaya tetap berarti.
-- *Merah* hanya berarti mic sedang terbuka atau ada masalah.
-- *Bricolage Grotesque* dipilih karena bentuknya kasar dan tetap terbaca saat besar.
+- *Atas untuk memilih suara, panel bawah untuk memakainya.* Panel itu diam di
+  tempat, jadi tombol rekam selalu ada di bawah jempol.
+- *Semua suara dalam satu daftar.* Baris jenis di atas ikut bergerak dan bisa diketuk
+  untuk melompat. Tiap petak berisi nama dan keterangan, jadi tidak perlu mencoba
+  satu per satu.
+- *Satu warna terang* menandai yang terpilih dan tombol utama. *Merah* hanya berarti
+  mic sedang terbuka atau ada masalah.
+- *Gelombang* digambar dari suara yang sebenarnya.
+- *Kaca* hanya ada di penanda mode, yang membesar jadi lensa saat digeser.
 
 Aturannya mengikuti [anti-slop](https://github.com/miqdadbadjuber/anti-slop), dan
 optik kacanya mengikuti [Liquid Glass](https://github.com/zakisheriff/Liquid-Glass).

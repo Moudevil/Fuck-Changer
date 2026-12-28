@@ -46,8 +46,11 @@ private val Sections = listOf(
     "Efek" to listOf(
         Knob("Robot", 0f..300f, { if (it < 40f) "mati" else "${it.roundToInt()} Hz" }, P.ROBOT_HZ),
         Knob("Bisikan", 0f..1f, percent, P.WHISPER),
+        Knob("Geram", 0f..1f, percent, P.GROWL),
+        Knob("Getar", 0f..3f, { "%.1f".format(it) }, P.VIBRATO),
         Knob("Serak", 0f..1f, percent, P.DRIVE),
         Knob("Ramai", 0f..1f, percent, P.CHORUS),
+        Knob("Napas helm", 0f..1f, percent, P.HELMET),
         Knob("Jeda gema", 0f..900f, { "${it.roundToInt()} ms" }, P.ECHO_MS),
         Knob("Kuat gema", 0f..0.8f, percent, P.ECHO_MIX),
         Knob("Ruangan", 0f..1f, percent, P.REVERB),
@@ -62,7 +65,7 @@ fun TuneSheet(m: AppModel, close: () -> Unit) {
         close, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), shape = Block,
         contentColor = LocalTones.current.text,
     ) {
-        Column(Modifier.padding(horizontal = 20.dp)) {
+        Column(Modifier.padding(horizontal = Side)) {
             Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween, Alignment.CenterVertically) {
                 Text("Racik ${m.voice?.name ?: "suara"}", Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
                 TextButton({ m.voice?.let(m::choose) }, enabled = m.tweaked) { Text("Ulangi dari awal") }

@@ -2,7 +2,6 @@ package app.fuckchanger.ui
 
 import android.graphics.RenderEffect
 import android.graphics.RuntimeShader
-import android.graphics.Shader
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -46,7 +45,6 @@ uniform float zoom;
 uniform float split;
 uniform float rim;
 uniform float px;
-uniform float4 tint;
 uniform float4 under;
 
 float4 look(float2 p, float2 n, float bend) {
@@ -74,8 +72,6 @@ half4 main(float2 xy) {
 
     float3 c = s.rgb + under.rgb * under.a * (1.0 - s.a);
     float a = s.a + under.a * (1.0 - s.a);
-    c = mix(c, tint.rgb, tint.a);
-    a = mix(a, 1.0, tint.a);
 
     float facing = -(n.x + n.y) * 0.7071;
     float light = 0.22 + 0.78 * pow(abs(facing), 2.2) * (facing > 0.0 ? 1.0 : 0.62);
@@ -122,8 +118,6 @@ class Glass(
     val zoom: Float = 1f,
     val split: Float = 0f,
     val rim: Float = 1f,
-    val blur: Dp = 0.dp,
-    val tint: Color = Color.Transparent,
     val under: Color = Color.Transparent,
 )
 
@@ -134,7 +128,7 @@ class GlassPainter(private val layer: GraphicsLayer) {
 
     /** Draws [g] at [topLeft] with [size], both relative to the element that owns this painter. */
     fun DrawScope.draw(b: Backdrop, g: Glass, topLeft: Offset, size: Size) {
-        val pad = maxOf(g.depth.toPx(), g.blur.toPx() * 2, 0f) + 2f
+        val pad = maxOf(g.depth.toPx(), 0f) + 2f
         val full = IntSize(ceil(size.width + 2 * pad).toInt(), ceil(size.height + 2 * pad).toInt())
         val shift = b.origin - origin - topLeft
         layer.record(size = full) {
@@ -150,17 +144,9 @@ class GlassPainter(private val layer: GraphicsLayer) {
             setFloatUniform("split", g.split)
             setFloatUniform("rim", g.rim)
             setFloatUniform("px", density)
-            setFloatUniform("tint", g.tint.red, g.tint.green, g.tint.blue, g.tint.alpha)
             setFloatUniform("under", g.under.red, g.under.green, g.under.blue, g.under.alpha)
         }
-        val lens = RenderEffect.createRuntimeShaderEffect(shader, "page")
-        val r = g.blur.toPx()
-        layer.renderEffect = when {
-            r > 0f -> RenderEffect.createChainEffect(
-                lens, RenderEffect.createBlurEffect(r, r, Shader.TileMode.CLAMP),
-            )
-            else -> lens
-        }.asComposeRenderEffect()
+        layer.renderEffect = RenderEffect.createRuntimeShaderEffect(shader, "page").asComposeRenderEffect()
         translate(topLeft.x - pad, topLeft.y - pad) { drawLayer(layer) }
     }
 }

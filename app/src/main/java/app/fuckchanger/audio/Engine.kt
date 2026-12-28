@@ -1,5 +1,7 @@
 package app.fuckchanger.audio
 
+import java.util.function.BooleanSupplier
+
 /** The Rust voice engine (`jni/src/lib.rs`). Mono 16-bit PCM in and out. */
 class Engine(sampleRate: Int, params: FloatArray, speakerHz: Float = 0f) : AutoCloseable {
     private var handle = create(sampleRate, params)
@@ -48,7 +50,8 @@ class Engine(sampleRate: Int, params: FloatArray, speakerHz: Float = 0f) : AutoC
         @JvmStatic external fun assumeSpeaker(handle: Long, hz: Float, lock: Boolean)
         @JvmStatic external fun process(handle: Long, buf: ShortArray, n: Int)
         @JvmStatic external fun detectedHz(handle: Long): Float
-        @JvmStatic external fun render(sampleRate: Int, params: FloatArray, pcm: ShortArray): ShortArray?
+        /** Null when it fails, or as soon as it is no longer [wanted]. */
+        @JvmStatic external fun render(sampleRate: Int, params: FloatArray, pcm: ShortArray, wanted: BooleanSupplier): ShortArray?
         @JvmStatic external fun resample(pcm: ShortArray, from: Int, to: Int): ShortArray?
 
         /** Rows of 513 magnitudes for the AI voice model, from 22.05 kHz audio. */
@@ -97,6 +100,9 @@ object P {
     val LEVEL = at("level")
     val DENOISE = at("denoise")
     val GAIN = at("gain_db")
+    val GROWL = at("growl")
+    val VIBRATO = at("vibrato")
+    val HELMET = at("helmet")
     val EQ = at("eq0")
 
     private fun at(name: String) = Engine.names.indexOf(name).also { check(it >= 0) { name } }

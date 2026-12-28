@@ -1,12 +1,9 @@
 package app.fuckchanger.ui
 
-import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
-import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
@@ -20,47 +17,40 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.fuckchanger.R
 
-private val Yellow = Color(0xFFFFDE1A)
-private val Ink = Color(0xFF14120C)
-
 /**
- * Yellow and black, like a gig poster, to go with the name. One colour does the
- * talking; red only ever means "the mic is open" or "something is wrong".
+ * Dark blue and grey, always, whatever the phone is set to. The one light tone
+ * marks what is chosen and the main button; red only ever means "the mic is
+ * open" or "something is wrong".
  */
 class Tones(
     val ground: Color,
+    /** The controls at the bottom, and sheets. */
+    val panel: Color,
+    /** Things to tap. */
+    val tile: Color,
+    val line: Color,
     val text: Color,
     val muted: Color,
     /** The chosen voice, the wave and the main button. */
     val mark: Color,
     val onMark: Color,
-    val panel: Color,
-    val line: Color,
     val alert: Color,
     val onAlert: Color,
 )
 
-private val Night = Tones(
-    ground = Ink, text = Color(0xFFFBF6E3), muted = Color(0xFFBDB69F),
-    mark = Yellow, onMark = Ink,
-    panel = Color(0xFF26231A), line = Color(0xFF7D765F),
-    alert = Color(0xFFFF6B5C), onAlert = Ink,
+private val DarkBlue = Tones(
+    ground = Color(0xFF111927), panel = Color(0xFF1A2436), tile = Color(0xFF243146), line = Color(0xFF5F7390),
+    text = Color(0xFFE8EDF4), muted = Color(0xFFA9B6C8),
+    mark = Color(0xFFC6D3E6), onMark = Color(0xFF111927),
+    alert = Color(0xFFFF8375), onAlert = Color(0xFF111927),
 )
 
-private val Day = Tones(
-    ground = Yellow, text = Ink, muted = Color(0xFF4A4210),
-    mark = Ink, onMark = Yellow,
-    panel = Color(0xFFFFF2AE), line = Color(0xFF85771C),
-    alert = Color(0xFFA3001B), onAlert = Color(0xFFFFF2AE),
-)
+val LocalTones = staticCompositionLocalOf { DarkBlue }
 
-val LocalTones = staticCompositionLocalOf { Night }
-
-/** Bricolage Grotesque: uneven, hand-cut shapes that hold up at poster size. */
+/** Bricolage Grotesque, in ordinary sizes: some character without shouting. */
 private val Bricolage = FontFamily(
     Font(R.font.bricolage_regular, FontWeight.Normal),
     Font(R.font.bricolage_semibold, FontWeight.SemiBold),
-    Font(R.font.bricolage_extrabold, FontWeight.ExtraBold),
 )
 
 private fun type(size: Int, line: Int, weight: FontWeight, spacing: Double = 0.0) = TextStyle(
@@ -68,31 +58,22 @@ private fun type(size: Int, line: Int, weight: FontWeight, spacing: Double = 0.0
 )
 
 private val Type = Typography(
-    displaySmall = type(40, 42, FontWeight.ExtraBold, -1.2),
-    headlineMedium = type(27, 30, FontWeight.ExtraBold, -0.6),
-    headlineSmall = type(24, 28, FontWeight.ExtraBold, -0.4),
-    titleLarge = type(24, 28, FontWeight.ExtraBold, -0.4),
-    titleMedium = type(18, 24, FontWeight.ExtraBold),
-    bodyLarge = type(17, 24, FontWeight.Normal),
-    bodyMedium = type(16, 22, FontWeight.Normal),
-    bodySmall = type(14, 19, FontWeight.Normal),
-    labelLarge = type(16, 20, FontWeight.SemiBold),
-    labelMedium = type(14, 18, FontWeight.SemiBold),
-    labelSmall = type(13, 16, FontWeight.SemiBold),
+    headlineMedium = type(26, 30, FontWeight.SemiBold, -0.4),
+    headlineSmall = type(24, 28, FontWeight.SemiBold, -0.3),
+    titleLarge = type(22, 28, FontWeight.SemiBold, -0.2),
+    titleMedium = type(17, 22, FontWeight.SemiBold),
+    bodyLarge = type(16, 23, FontWeight.Normal),
+    bodyMedium = type(15, 21, FontWeight.Normal),
+    bodySmall = type(14, 18, FontWeight.Normal),
+    labelLarge = type(15, 20, FontWeight.SemiBold),
+    labelMedium = type(13, 17, FontWeight.SemiBold),
+    labelSmall = type(12, 16, FontWeight.SemiBold),
 )
 
 @Composable
-fun AppTheme(content: @Composable () -> Unit) = Painted(isSystemInDarkTheme(), content)
-
-/** The other half of the poster: the same two colours, swapped. */
-@Composable
-fun Swapped(content: @Composable () -> Unit) = Painted(!isSystemInDarkTheme(), content)
-
-@Composable
-private fun Painted(dark: Boolean, content: @Composable () -> Unit) {
-    val t = if (dark) Night else Day
-    val base = if (dark) darkColorScheme() else lightColorScheme()
-    val scheme = base.copy(
+fun AppTheme(content: @Composable () -> Unit) {
+    val t = DarkBlue
+    val scheme = darkColorScheme(
         primary = t.mark, onPrimary = t.onMark,
         primaryContainer = t.mark, onPrimaryContainer = t.onMark,
         secondaryContainer = t.line, onSecondaryContainer = t.text,
@@ -100,14 +81,12 @@ private fun Painted(dark: Boolean, content: @Composable () -> Unit) {
         surface = t.ground, onSurface = t.text,
         surfaceVariant = t.panel, onSurfaceVariant = t.muted,
         surfaceContainerLowest = t.panel, surfaceContainerLow = t.panel, surfaceContainer = t.panel,
-        surfaceContainerHigh = t.panel, surfaceContainerHighest = t.panel,
+        surfaceContainerHigh = t.panel, surfaceContainerHighest = t.tile,
         inverseSurface = t.text, inverseOnSurface = t.ground, inversePrimary = t.ground,
         outline = t.line, outlineVariant = t.line,
         error = t.alert, onError = t.onAlert,
     )
-    CompositionLocalProvider(LocalTones provides t) {
-        MaterialTheme(colorScheme = scheme, typography = Type, content = content)
-    }
+    MaterialTheme(colorScheme = scheme, typography = Type, content = content)
 }
 
 private fun icon(name: String, path: String): ImageVector =

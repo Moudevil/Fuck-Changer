@@ -36,11 +36,8 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        // The bottom half of the screen has the opposite brightness.
-        enableEdgeToEdge(
-            SystemBarStyle.auto(Color.TRANSPARENT, Color.TRANSPARENT),
-            SystemBarStyle.auto(Color.TRANSPARENT, Color.TRANSPARENT) { !it.configuration.isNightModeActive },
-        )
+        val dark = SystemBarStyle.dark(Color.TRANSPARENT)
+        enableEdgeToEdge(dark, dark)
         window.isNavigationBarContrastEnforced = false
         setContent { App(model, ::withMic, ::startActivity) }
         if (savedInstanceState == null) receive(intent)

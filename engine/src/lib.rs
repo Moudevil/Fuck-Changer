@@ -171,6 +171,17 @@ impl Engine {
 /// measured up front. Effects with a tail (echo, reverb) get up to 1.5 s of
 /// extra room at the end.
 pub fn render(sample_rate: u32, params: Params, input: &[f32]) -> Vec<f32> {
+    render_while(sample_rate, params, input, || true).unwrap_or_default()
+}
+
+/// Like [`render`], but gives up with `None` as soon as `wanted` says no. It is
+/// asked for every tenth of a second of sound.
+pub fn render_while(
+    sample_rate: u32,
+    params: Params,
+    input: &[f32],
+    mut wanted: impl FnMut() -> bool,
+) -> Option<Vec<f32>> {
     let mut e = Engine::new(sample_rate, params);
     if params.target_hz > 0.0 {
         if let Some(hz) = usual_pitch(sample_rate, input) {
@@ -183,7 +194,12 @@ pub fn render(sample_rate: u32, params: Params, input: &[f32]) -> Vec<f32> {
     let mut buf = Vec::with_capacity(input.len() + lat + tail);
     buf.extend_from_slice(input);
     buf.resize(input.len() + lat + tail, 0.0);
-    e.process(&mut buf);
+    for part in buf.chunks_mut(sample_rate as usize / 10) {
+        if !wanted() {
+            return None;
+        }
+        e.process(part);
+    }
     buf.drain(..lat);
-    buf
+    Some(buf)
 }

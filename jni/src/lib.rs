@@ -4,9 +4,9 @@
 //! after `destroy`; the mutex lets the UI change settings while audio runs.
 
 use engine::{
-    match_voice, param_names, render, resample, spectrogram, Engine, Params, Print, PARAM_COUNT, PRESETS, PRINT_LEN,
+    match_voice, param_names, render_while, resample, spectrogram, Engine, Params, Print, PARAM_COUNT, PRESETS, PRINT_LEN,
 };
-use jni::objects::{JClass, JFloatArray, JShortArray};
+use jni::objects::{JClass, JFloatArray, JObject, JShortArray};
 use jni::sys::{jboolean, jfloat, jfloatArray, jint, jlong, jshortArray, jstring};
 use jni::JNIEnv;
 use std::ptr::null_mut;
@@ -153,11 +153,18 @@ pub extern "system" fn Java_app_fuckchanger_audio_Engine_render(
     sample_rate: jint,
     params: JFloatArray,
     pcm: JShortArray,
+    wanted: JObject,
 ) -> jshortArray {
     let p = read_params(&mut env, &params);
-    read_pcm(&env, &pcm)
-        .and_then(|x| new_pcm(&env, &render(rate(sample_rate), p, &x)))
-        .unwrap_or(null_mut())
+    let Ok(x) = read_pcm(&env, &pcm) else { return null_mut() };
+    let keep_on = || {
+        let answer = env.call_method(&wanted, "getAsBoolean", "()Z", &[]);
+        answer.and_then(|v| v.z()).unwrap_or(false)
+    };
+    match render_while(rate(sample_rate), p, &x, keep_on) {
+        Some(y) => new_pcm(&env, &y).unwrap_or(null_mut()),
+        None => null_mut(),
+    }
 }
 
 #[no_mangle]

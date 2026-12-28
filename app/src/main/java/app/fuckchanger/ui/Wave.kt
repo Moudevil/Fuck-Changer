@@ -79,7 +79,7 @@ fun Wave(m: AppModel, s: WaveState, modifier: Modifier) {
                 bar(i, top, if (ahead) tones.line else tones.mark)
             }
             // A flat line: nothing has been said yet.
-            else -> drawRect(tones.line, Offset(0f, (size.height - w) / 2), Size(size.width, w))
+            else -> 2.dp.toPx().let { drawRect(tones.line, Offset(0f, (size.height - it) / 2), Size(size.width, it)) }
         }
     }
 }

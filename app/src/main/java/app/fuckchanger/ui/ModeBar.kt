@@ -2,6 +2,7 @@ package app.fuckchanger.ui
 
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.spring
+import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.horizontalDrag
@@ -32,23 +33,20 @@ import androidx.compose.ui.unit.dp
 import app.fuckchanger.Mode
 import kotlinx.coroutines.launch
 
-val BarHeight = 52.dp
+private val BarHeight = 56.dp
 private val Inset = 4.dp
 
 /**
- * A glass bar over the voices, with a drop that sits on the current tab. Holding
- * the drop swells it into a lens that can be dragged to another tab. The mode
- * only changes on release, because passing over a tab would stop a recording.
- *
- * [redraw] reads whatever moves behind the bar.
+ * The three modes, with a drop of glass on the current one. Holding the drop
+ * swells it into a lens that can be dragged to another tab. The mode only
+ * changes on release, because passing over a tab would stop a recording.
  */
 @Composable
-fun ModeBar(page: Backdrop, current: Mode, pick: (Mode) -> Unit, modifier: Modifier, redraw: () -> Any?) {
+fun ModeBar(current: Mode, pick: (Mode) -> Unit, modifier: Modifier) {
     val tones = LocalTones.current
     val haptic = LocalHapticFeedback.current
     val scope = rememberCoroutineScope()
     val modes = Mode.entries
-    val bar = rememberGlass()
     val drop = rememberGlass()
     val chosen = rememberBackdrop()
     val spot = remember { Animatable(current.ordinal.toFloat()) }
@@ -57,12 +55,6 @@ fun ModeBar(page: Backdrop, current: Mode, pick: (Mode) -> Unit, modifier: Modif
     val currentNow by rememberUpdatedState(current)
 
     LaunchedEffect(current) { spot.animateTo(current.ordinal.toFloat(), spring(0.72f, 420f)) }
-
-    // Dark enough on its own for the labels, whatever scrolls behind.
-    val plate = Glass(
-        radius = BarHeight / 2, bezel = 16.dp, depth = (-20).dp, split = 0.12f, blur = 3.dp,
-        rim = 0.8f, tint = tones.panel.copy(alpha = 0.74f),
-    )
 
     fun rect(size: Size, inset: Float): Pair<Offset, Size> {
         val one = (size.width - 2 * inset) / modes.size
@@ -74,15 +66,11 @@ fun ModeBar(page: Backdrop, current: Mode, pick: (Mode) -> Unit, modifier: Modif
     Box(
         modifier
             .height(BarHeight)
-            .holdsGlass(bar)
-            .drawBehind {
-                redraw()
-                with(bar) { draw(page, plate, Offset.Zero, size) }
-            },
+            .background(tones.ground, CircleShape),
     ) {
         // The real tabs, hidden where the drop covers them.
         Tabs(
-            current, tones.text, pick,
+            current, tones.muted, pick,
             Modifier.selectableGroup().drawWithContent {
                 val (at, s) = rect(size, Inset.toPx())
                 val hole = Path().apply {
@@ -91,8 +79,8 @@ fun ModeBar(page: Backdrop, current: Mode, pick: (Mode) -> Unit, modifier: Modif
                 clipPath(hole, ClipOp.Difference) { this@drawWithContent.drawContent() }
             },
         )
-        // The same tabs in the drop's colours, seen only through it.
-        Tabs(current, tones.onMark, null, Modifier.clearAndSetSemantics { }.behindGlass(chosen, show = false))
+        // The same tabs, brighter, seen only through it.
+        Tabs(current, tones.text, null, Modifier.clearAndSetSemantics { }.behindGlass(chosen, show = false))
         Box(
             Modifier
                 .fillMaxSize()
@@ -102,7 +90,7 @@ fun ModeBar(page: Backdrop, current: Mode, pick: (Mode) -> Unit, modifier: Modif
                     val h = held.value
                     val g = Glass(
                         radius = BarHeight, bezel = 16.dp, depth = 12.dp * h, zoom = 1f + 0.16f * h,
-                        split = 0.2f * h, rim = 0.35f + 0.65f * h, under = tones.mark,
+                        split = 0.2f * h, rim = 0.35f + 0.65f * h, under = tones.tile,
                     )
                     with(drop) { draw(chosen, g, at, s) }
                 }

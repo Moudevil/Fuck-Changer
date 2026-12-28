@@ -1,5 +1,5 @@
 use engine::{
-    match_voice, param_names, pitch::PitchDetector, render, resample, Engine, Params, Print, PARAM_COUNT,
+    match_voice, param_names, pitch::PitchDetector, render, render_while, resample, Engine, Params, Print, PARAM_COUNT,
     PRESETS,
 };
 use std::f32::consts::TAU;
@@ -372,4 +372,16 @@ fn helmet_breathes_between_words() {
     let (low, high) = level.iter().fold((1.0f32, 0.0f32), |(a, b), v| (a.min(*v), b.max(*v)));
     assert!(high > 0.01 && high < 0.2, "{high}");
     assert!(low < high * 0.1, "no pause between breaths: {low} vs {high}");
+}
+
+#[test]
+fn rendering_stops_when_nobody_wants_it() {
+    let x = vowel(120.0, 2.0);
+    let mut asked = 0;
+    let y = render_while(SR, Params { pitch: 4.0, ..Params::NEUTRAL }, &x, || {
+        asked += 1;
+        asked <= 3
+    });
+    assert!(y.is_none());
+    assert_eq!(asked, 4);
 }

@@ -44,9 +44,17 @@ class CustomVoices(private val prefs: SharedPreferences) {
 
     private fun readAi(o: JSONObject): Ai? {
         val mark = o.optJSONArray("mark") ?: return null
-        val base = o.getJSONArray("base")
-        if (base.length() != Engine.names.size) return null
-        return Ai(floats(mark), floats(base))
+        return Ai(floats(mark), current(floats(o.getJSONArray("base"))))
+    }
+
+    /** Settings from an older version: newer ones were added just before the equaliser, which comes last. */
+    private fun current(old: FloatArray): FloatArray {
+        val bands = Engine.names.size - P.EQ
+        val head = (old.size - bands).coerceIn(0, P.EQ)
+        return NEUTRAL.copyOf().also {
+            old.copyInto(it, 0, 0, head)
+            if (old.size >= bands) old.copyInto(it, P.EQ, old.size - bands, old.size)
+        }
     }
 
     companion object {
